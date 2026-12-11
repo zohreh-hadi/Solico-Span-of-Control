@@ -1,5 +1,4 @@
-from __future__ import annotations
-import os
+import io, os, re, zipfile
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -7,292 +6,192 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-st.set_page_config(
-    page_title="Solico OD Report | داشبورد ساختار سازمانی",
-    page_icon="📊",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
+st.set_page_config(page_title="OD Dashboard | داشبورد سازمانی", layout="wide", initial_sidebar_state="expanded")
+CSS="""<style>@import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap'); html,body,[class*='css'],.stApp{font-family:'Vazirmatn',Arial,sans-serif} .stApp{background:#f4f7fb;color:#152b45}.block-container{padding-top:1.3rem;max-width:1500px}.kpi{background:white;border:1px solid #e2eaf1;border-left:5px solid #159b9a;border-radius:12px;padding:17px 20px;box-shadow:0 4px 16px #17345010;min-height:105px}.kpi.gold{border-left-color:#d5a63b}.kpi.navy{border-left-color:#193b5b}.kpi.teal{border-left-color:#159b9a}.kpi .label{font-size:14px;color:#61758a}.kpi .value{font-size:27px;font-weight:700;margin-top:5px;color:#173653}section[data-testid='stSidebar']{background:#edf3f7;border-right:1px solid #dbe5ed}.notice{padding:14px 18px;border-radius:10px;background:#fff6dc;border:1px solid #efd582;color:#544418}h1,h2,h3{color:#193b5b} [dir=rtl]{text-align:right}</style>"""
+st.markdown(CSS,unsafe_allow_html=True)
 
-# ----------------- تزریق استایل سازمانی شبیه Power BI -----------------
-st.markdown("""
-<style>
-    @import url('https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css');
-    
-    html, body, [class*="css"], .stMarkdown, p, div, span, label {
-        font-family: 'Vazirmatn', -apple-system, BlinkMacSystemFont, sans-serif !important;
-        direction: rtl;
-        text-align: right;
-    }
-    
-    /* هدر داشبورد */
-    .dashboard-header {
-        background: linear-gradient(135deg, #0f2b48 0%, #1c4b75 100%);
-        padding: 18px 24px;
-        border-radius: 12px;
-        color: #ffffff;
-        margin-bottom: 24px;
-        box-shadow: 0 4px 14px rgba(0,0,0,0.15);
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-    }
-    .dashboard-header h1 {
-        margin: 0;
-        font-size: 24px;
-        font-weight: 700;
-        color: #ffffff !important;
-    }
-    .dashboard-header p {
-        margin: 4px 0 0 0;
-        font-size: 13px;
-        color: #d0e2ec !important;
-    }
+def key(v):
+    if pd.isna(v): return ""
+    s=str(v).strip()
+    if not s or s.lower() in ('nan','none'): return ""
+    if re.fullmatch(r'-?\d+\.0+',s): s=s.split('.')[0]
+    return s
 
-    /* کارت‌های شاخص Power BI */
-    .kpi-card {
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-right: 5px solid #1c4b75;
-        border-radius: 10px;
-        padding: 16px 14px;
-        box-shadow: 0 2px 8px rgba(0,0,0,0.04);
-        text-align: right;
-        transition: transform 0.15s ease-in-out;
-    }
-    .kpi-card:hover {
-        transform: translateY(-2px);
-        box-shadow: 0 4px 12px rgba(0,0,0,0.08);
-    }
-    .kpi-title {
-        color: #64748b;
-        font-size: 12px;
-        font-weight: 600;
-        margin-bottom: 6px;
-    }
-    .kpi-value {
-        color: #0f2b48;
-        font-size: 26px;
-        font-weight: 800;
-        line-height: 1.2;
-    }
-    .kpi-sub {
-        color: #94a3b8;
-        font-size: 11px;
-        margin-top: 4px;
-    }
+def read_csv(f):
+    try: return pd.read_csv(f,low_memory=False,dtype=object,encoding='utf-8-sig')
+    except UnicodeDecodeError: return pd.read_csv(f,low_memory=False,dtype=object,encoding='cp1256')
+def read_excel(f,sheet=0): return pd.read_excel(f,sheet_name=sheet,dtype=object)
+def findcol(df,*names):
+    lookup={str(c).strip().casefold():c for c in df.columns}
+    for n in names:
+        if n.casefold() in lookup:return lookup[n.casefold()]
+    return None
+def num(s): return pd.to_numeric(s.astype(str).str.replace(',','',regex=False),errors='coerce').fillna(0)
+def truth(s): return s.astype(str).str.strip().str.casefold().isin(['x','1','true','yes','y','بله'])
+def safeget(df,col,default=''): return df[col] if col in df else pd.Series(default,index=df.index)
+def metric_card(label,value,kind='teal'): st.markdown(f"<div class='kpi {kind}'><div class='label'>{label}</div><div class='value'>{value}</div></div>",unsafe_allow_html=True)
+def chart_empty(msg): st.info(msg)
 
-    /* تنظیمات سایدبار */
-    section[data-testid="stSidebar"] {
-        border-left: 1px solid #e2e8f0;
-        direction: rtl;
-    }
-</style>
-""", unsafe_allow_html=True)
-
-# ----------------- توابع بارگذاری داده -----------------
-@st.cache_data
-def get_data(uploaded_file=None):
-    excel_path = Path("data/OD_Report_input_demo.xlsx")
-    if uploaded_file is not None:
-        mgr = pd.read_excel(uploaded_file, sheet_name="Span_Manager")
-        hc = pd.read_excel(uploaded_file, sheet_name="Org_Headcount")
-        return mgr, hc
-    elif excel_path.exists():
-        mgr = pd.read_excel(excel_path, sheet_name="Span_Manager")
-        hc = pd.read_excel(excel_path, sheet_name="Org_Headcount")
-        return mgr, hc
-    else:
-        # دیتای پیش‌فرض در صورت نبود فایل
-        np.random.seed(42)
-        dims = ["Operations", "Corporate", "Commercial", "Supply Chain"]
-        units = [f"Unit_{i:02d}" for i in range(1, 15)]
-        hc = pd.DataFrame({
-            "dim_1": np.random.choice(dims, 300),
-            "org_unit": np.random.choice(units, 300),
-            "is_lead": np.random.choice([0, 1], 300, p=[0.82, 0.18]),
-            "headcount": 1,
-            "positions": 1
-        })
-        mgr = pd.DataFrame({
-            "dim_1": np.random.choice(dims, 40),
-            "org_unit": np.random.choice(units, 40),
-            "manager_name": [f"مدیر {i}" for i in range(1, 41)],
-            "span_headcount": np.random.randint(2, 12, 40),
-            "span_positions": np.random.randint(2, 10, 40)
-        })
-        return mgr, hc
-
-# ----------------- نوار کناری (فهرست صفحات و فیلترها) -----------------
+st.title('داشبورد ساختار سازمانی | Organizational Design Dashboard')
+st.markdown("<div class='notice'><b>حریم خصوصی / Privacy:</b> اگر دادهٔ خام بارگذاری شده، مخزن GitHub را عمومی نکنید. برای Streamlit Cloud از مخزن خصوصی استفاده کنید یا فایل‌ها را در خود برنامه بارگذاری کنید. نام کارکنان در نمودارها نمایش داده نمی‌شود.</div>",unsafe_allow_html=True)
 with st.sidebar:
-    st.markdown("### 🏢 گروه سولیکو | Solico")
-    st.markdown("**تنظیمات و صفحات گزارش**")
-    
-    page = st.radio(
-        "📑 انتخاب صفحه گزارش:",
-        [
-            "📊 خلاصه اجرایی (Executive Summary)",
-            "👥 شاخص‌های دامنه و رهبری (DIM)",
-            "🎯 تحلیل دامنه کنترل (Span of Control)",
-            "⚖️ نسبت سرپرستی به کارکنان (Ratio)",
-            "🏢 تحلیل سلسله‌مراتبی واحدها"
-        ]
-    )
-    st.divider()
+ st.header('داده‌ها | Data')
+ a=st.file_uploader('فایل جزئیات پست‌ها / Positions CSV',type=['csv'],key='detail')
+ b=st.file_uploader('خلاصه واحدهای سازمانی / Org units XLSX',type=['xlsx'],key='summary')
+ c=st.file_uploader('فایل نگاشت ابعاد / Dimension mapping XLSX',type=['xlsx'],key='mapping')
+ st.caption('بارگذاری در هر اجرا اولویت دارد؛ در غیر این صورت از data/ فایل‌های محلی استفاده می‌شود.')
 
-    uploaded = st.file_uploader("📥 آپلود فایل اکسل اصلی (دلخواه)", type=["xlsx", "xls"])
-    
-    # بارگذاری دیتا
-    df_mgr, df_hc = get_data(uploaded)
-
-    st.markdown("#### 🔍 فیلترهای تحلیلی")
-    
-    all_units = sorted([str(u) for u in df_hc['org_unit'].dropna().unique()])
-    selected_units = st.multiselect("واحد سازمانی / کد واحد:", all_units, placeholder="همه واحدها")
-
-    all_dims = sorted([str(d) for d in df_hc['dim_1'].dropna().unique()]) if 'dim_1' in df_hc.columns else []
-    selected_dims = st.multiselect("حوزه سازمانی (DIM):", all_dims, placeholder="همه حوزه‌ها")
-
-# اعمال فیلترها روی داده‌ها
-filtered_hc = df_hc.copy()
-filtered_mgr = df_mgr.copy()
-
-if selected_units:
-    filtered_hc = filtered_hc[filtered_hc['org_unit'].astype(str).isin(selected_units)]
-    if 'org_unit' in filtered_mgr.columns:
-        filtered_mgr = filtered_mgr[filtered_mgr['org_unit'].astype(str).isin(selected_units)]
-
-if selected_dims:
-    filtered_hc = filtered_hc[filtered_hc['dim_1'].astype(str).isin(selected_dims)]
-    if 'dim_1' in filtered_mgr.columns:
-        filtered_mgr = filtered_mgr[filtered_mgr['dim_1'].astype(str).isin(selected_dims)]
-
-# ----------------- هدر اصلی صفحه -----------------
-st.markdown(f"""
-<div class="dashboard-header">
-    <div>
-        <h1>داشبورد پایش ساختار سازمانی | Solico OD Report</h1>
-        <p>گزارش دامنه کنترل (Span of Control)، پست‌ها و شاخص‌های رهبری</p>
-    </div>
-    <div style="text-align: left; direction: ltr;">
-        <span style="background: rgba(255,255,255,0.2); padding: 4px 10px; border-radius: 6px; font-size: 12px;">Solico Group</span>
-    </div>
-</div>
-""", unsafe_allow_html=True)
-
-# ----------------- صفحه اول: خلاصه اجرایی -----------------
-if "خلاصه اجرایی" in page:
-    # محاسبات شاخص‌های کلیدی
-    total_emp = int(filtered_hc['headcount'].sum()) if 'headcount' in filtered_hc.columns else len(filtered_hc)
-    total_pos = int(filtered_hc['positions'].sum()) if 'positions' in filtered_hc.columns else total_emp
-    leads_count = int(filtered_hc[filtered_hc['is_lead'] == 1]['headcount'].sum()) if 'is_lead' in filtered_hc.columns else 0
-    
-    lead_emp_ratio = (leads_count / total_emp * 100) if total_emp > 0 else 0
-    lead_pos_ratio = (leads_count / total_pos * 100) if total_pos > 0 else 0
-    median_span = filtered_mgr['span_headcount'].median() if 'span_headcount' in filtered_mgr.columns and not filtered_mgr.empty else 0
-
-    # ردیف کارت‌های شاخص به سبک Power BI
-    c1, c2, c3, c4, c5 = st.columns(5)
-    
-    with c1:
-        st.markdown(f"""
-        <div class="kpi-card">
-            <div class="kpi-title">تعداد کارکنان (Employees)</div>
-            <div class="kpi-value">{total_emp:,}</div>
-            <div class="kpi-sub">کل پرسنل فعال</div>
-        </div>
-        """, unsafe_allow_html=True)
-
-    with c2:
-        st.markdown(f"""
-        <div class="kpi-card">
-            <div class="kpi-title">تعداد سمت‌ها (Positions)</div>
-            <div class="kpi-value">{total_pos:,}</div>
-            <div class="kpi-sub">جایگاه‌های مصوب</div>
-        </div>
-        """, unsafe_allow_html=True)
-
-    with c3:
-        st.markdown(f"""
-        <div class="kpi-card">
-            <div class="kpi-title">نسبت سرپرستی به پرسنل</div>
-            <div class="kpi-value">{lead_emp_ratio:.1f}%</div>
-            <div class="kpi-sub">{leads_count:,} مدیر و سرپرست</div>
-        </div>
-        """, unsafe_allow_html=True)
-
-    with c4:
-        st.markdown(f"""
-        <div class="kpi-card">
-            <div class="kpi-title">نسبت سرپرستی به پست‌ها</div>
-            <div class="kpi-value">{lead_pos_ratio:.1f}%</div>
-            <div class="kpi-sub">تراکم لایه مدیریتی</div>
-        </div>
-        """, unsafe_allow_html=True)
-
-    with c5:
-        st.markdown(f"""
-        <div class="kpi-card">
-            <div class="kpi-title">میانه دامنه کنترل (Span)</div>
-            <div class="kpi-value">{median_span:.1f}</div>
-            <div class="kpi-sub">نفر تحت سرپرستی مستقیم</div>
-        </div>
-        """, unsafe_allow_html=True)
-
-    st.markdown("<br>", unsafe_allow_html=True)
-
-    # بخش نمودارها
-    col_chart1, col_chart2 = st.columns([6, 4])
-    
-    with col_chart1:
-        st.markdown("##### 📊 توزیع کارکنان و مدیران به تفکیک حوزه (DIM)")
-        if 'dim_1' in filtered_hc.columns and 'is_lead' in filtered_hc.columns:
-            dim_summary = filtered_hc.groupby('dim_1').agg(
-                کارکنان=('headcount', 'sum'),
-                مدیران=('is_lead', 'sum')
-            ).reset_index()
-            
-            fig = px.bar(
-                dim_summary, 
-                x='dim_1', 
-                y=['کارکنان', 'مدیران'], 
-                barmode='group',
-                color_discrete_sequence=['#3b82f6', '#0f2b48']
-            )
-            fig.update_layout(
-                xaxis_title="حوزه سازمانی",
-                yaxis_title="تعداد نفرات",
-                legend_title="نوع نقش",
-                font_family="Vazirmatn",
-                plot_bgcolor="#f8fafc",
-                paper_bgcolor="#ffffff",
-                margin=dict(l=20, r=20, t=30, b=20)
-            )
-            st.plotly_chart(fig, use_container_width=True)
-            
-    with col_chart2:
-        st.markdown("##### 🎯 پراکندگی دامنه کنترل سرپرستان")
-        if 'span_headcount' in filtered_mgr.columns and not filtered_mgr.empty:
-            fig_hist = px.histogram(
-                filtered_mgr, 
-                x="span_headcount", 
-                nbins=10,
-                color_discrete_sequence=['#0f2b48']
-            )
-            fig_hist.update_layout(
-                xaxis_title="دامنه کنترل (Span)",
-                yaxis_title="تعداد مدیران",
-                font_family="Vazirmatn",
-                plot_bgcolor="#f8fafc",
-                paper_bgcolor="#ffffff",
-                margin=dict(l=20, r=20, t=30, b=20)
-            )
-            st.plotly_chart(fig_hist, use_container_width=True)
-
-elif "شاخص‌های دامنه و رهبری" in page:
-    st.subheader("👥 گزارش تفصیلی دامنه کنترل و شاخص‌های سرپرستی")
-    st.dataframe(filtered_mgr, use_container_width=True)
-
+def source(upload,name):
+ if upload is not None:return upload
+ p=Path('data')/name
+ return p if p.exists() else None
+src1=source(a,'2026.11.03.csv'); src2=source(b,'2026.11.03.XLSX'); src3=source(c,'2026.10.19.xlsx')
+if not all([src1,src2,src3]):
+ st.info('برای شروع، سه فایل منبع را در نوار کناری بارگذاری کنید: جزئیات CSV، خلاصه XLSX و نگاشت XLSX.')
+ st.stop()
+try:
+ detail=read_csv(src1); summary=read_excel(src2); hcm=read_excel(src3,'HCM'); hrms=read_excel(src3,'HRMS')
+except Exception as e:
+ st.error(f'خطا در خواندن فایل‌ها / File read error: {e}'); st.stop()
+# retain original values and normalize keys for robust joins
+D=detail.copy(); S=summary.copy()
+dorg=findcol(D,'Org.Unit'); sorg=findcol(S,'Organizational unit')
+if not dorg or not sorg: st.error('Org.Unit / Organizational unit column is missing.'); st.stop()
+D['_orgkey']=D[dorg].map(key); S['_orgkey']=S[sorg].map(key)
+# Summary metadata is deduplicated by organizational unit; avoid colliding columns
+S=S.drop_duplicates('_orgkey',keep='first')
+D=D.merge(S,on='_orgkey',how='left',suffixes=('','_summary'),indicator='_summary_match')
+# Mapping precedence: HCM exact org unit first, then HRMS organization code; fill only missing dims.
+maprows=[]
+for frame,codecol,source_name in [(hcm,'Org.Unit','HCM'),(hrms,'MD_HR_ORGANIZATION_CODE','HRMS')]:
+ col=findcol(frame,codecol)
+ if col:
+  x=frame.copy(); x['_mapkey']=x[col].map(key); x['_mapsource']=source_name
+  for dim in ['Dim 1','Dim 2','Dim 3']:
+   actual=findcol(x,dim); x[dim]=x[actual] if actual else ''
+  maprows.append(x[['_mapkey','Dim 1','Dim 2','Dim 3','_mapsource']].drop_duplicates('_mapkey',keep='first'))
+def applymap(data,mapping,keycol,label):
+ if mapping.empty:return data
+ x=data.merge(mapping,on=keycol,how='left',suffixes=('','__'+label))
+ for dim in ['Dim 1','Dim 2','Dim 3']:
+  other=dim+'__'+label
+  if dim not in x:x[dim]=x[other]
+  else:x[dim]=x[dim].replace('',np.nan).fillna(x[other])
+ if '_mapsource' in x:
+  x['_mapping_source']=x['_mapping_source'].fillna(x['_mapsource']) if '_mapping_source' in x else x['_mapsource']
+  x=x.drop(columns=['_mapsource'])
+ return x
+# sequential left fills: HCM primary, HRMS fallback, only if HRMS key corresponds to the detailed org code
+if maprows:
+ m=maprows[0]; D=applymap(D,m,'_orgkey','hcm')
+ # HRMS code can equal Org.Unit; use normalized key fallback
+ if len(maprows)>1:
+  m2=maprows[1]; m2=m2.rename(columns={'_mapsource':'_mapsource_hrms'})
+  x=D.merge(m2,left_on='_orgkey',right_on='_mapkey',how='left',suffixes=('','__hrms'))
+  for dim in ['Dim 1','Dim 2','Dim 3']:
+   other=dim+'__hrms'
+   if other in x: x[dim]=x[dim].replace('',np.nan).fillna(x[other])
+  if '_mapsource_hrms' in x:
+   if '_mapping_source' not in x:x['_mapping_source']=np.nan
+   x['_mapping_source']=x['_mapping_source'].fillna(x['_mapsource_hrms'])
+  D=x.drop(columns=[z for z in ['_mapkey','_mapsource_hrms'] if z in x])
+for dim in ['Dim 1','Dim 2','Dim 3']:
+ if dim not in D:D[dim]=''
+# Filter controls
+unittext=findcol(D,'Org.Unit Text'); codecol=dorg
+with st.sidebar:
+ st.header('فیلترها | Filters')
+ q=st.text_input('جست‌وجوی واحد / Search unit text')
+ units=D[[codecol]+([unittext] if unittext else [])].copy().drop_duplicates()
+ units['_label']=units[codecol].map(key)+(' — '+units[unittext].astype(str) if unittext else '')
+ opts=units['_label'].tolist(); chosen=st.multiselect('واحد سازمانی / Organizational units',opts)
+ dims={}
+ for d in ['Dim 1','Dim 2','Dim 3']:
+  vals=sorted([str(x) for x in D[d].dropna().unique() if str(x).strip()])
+  dims[d]=st.multiselect(d,vals)
+ page=st.selectbox('صفحه / Page',['Executive Summary','Span & Leadership Metrics (DIM)','Span of Control','Leadership-to-Staff Ratio','Organizational Units','Data Quality'])
+F=D.copy()
+if q and unittext:F=F[F[unittext].astype(str).str.contains(q,case=False,na=False)]
+if chosen:F=F[F[codecol].map(key).isin([x.split(' — ')[0] for x in chosen])]
+for d,vals in dims.items():
+ if vals:F=F[F[d].astype(str).isin(vals)]
+# transparently documented row/unique logic
+poscol=findcol(F,'Position'); vacantcol=findcol(F,'Vacant'); headflag=findcol(F,'Is Head')
+nonvac=~safeget(F,vacantcol,'').astype(str).str.strip().str.casefold().isin(['x','1','true','yes','y']) if vacantcol else pd.Series(True,index=F.index)
+if poscol:
+ poskeys=F[poscol].map(key); valid=poskeys.ne(''); positions=F.loc[valid].assign(_pk=poskeys[valid]).drop_duplicates(['_pk','_orgkey']).shape[0] if valid.any() else len(F)
+else:positions=len(F)
+employees=int(nonvac.sum())
+if headflag: leaders=int(truth(F[headflag]).sum())
 else:
-    st.info(f"در حال حاضر در صفحه «{page}» هستید. اطلاعات و نمودارهای این بخش در دسترس می‌باشند.")
-
+ occ=findcol(F,'Occupied Head'); leaders=int(truth(F[occ]).sum()) if occ else int(num(safeget(F,findcol(F,'Heads Count'),'')).sum())
+# unit metadata summary metrics on unique units
+vaccol=findcol(F,'Vacancies','Empty Positions'); hcount=findcol(F,'Heads Count'); occupied=findcol(F,'Positions Occupied')
+summary_vac=int(num(F.drop_duplicates('_orgkey')[vaccol]).sum()) if vaccol else 0
+summary_heads=int(num(F.drop_duplicates('_orgkey')[hcount]).sum()) if hcount else leaders
+st.caption(f"منابع: جزئیات {len(detail):,} ردیف | خلاصه {len(summary):,} واحد | نگاشت HCM {len(hcm):,} و HRMS {len(hrms):,} ردیف. پس از فیلتر: {len(F):,} ردیف.")
+st.caption('تعریف شاخص‌ها: پست = یکتای Position در هر واحد (در نبود کلید، تعداد ردیف‌ها)؛ کارکنان = ردیف‌های غیرخالی طبق Vacant؛ رهبران = Is Head و در نبود آن Occupied Head، سپس جمع Heads Count. Vacancies/Heads Count از خلاصهٔ واحدهای یکتا استفاده می‌شود.')
+if page=='Executive Summary':
+ st.subheader('خلاصه مدیریتی | Executive Summary')
+ cols=st.columns(4)
+ for c,l,v,k in zip(cols,['واحدهای متمایز / Units','پست‌ها / Positions','کارکنان / Employees','رهبران / Leaders'],[F['_orgkey'].nunique(),positions,employees,leaders],['navy','teal','teal','gold']):
+  with c:metric_card(l,f'{v:,}',k)
+ dim1=findcol(F,'Dim 1')
+ if dim1:
+  agg=F.assign(_emp=nonvac.astype(int),_leader=truth(safeget(F,headflag,'')).astype(int) if headflag else 0).groupby('Dim 1',dropna=False).agg(Employees=('_emp','sum'),Positions=('_orgkey','size'),Leaders=('_leader','sum')).reset_index()
+  st.plotly_chart(px.bar(agg,x='Dim 1',y=['Employees','Positions','Leaders'],barmode='group',title='کارکنان، پست‌ها و رهبران برحسب Dim 1 / by Dim 1',color_discrete_sequence=['#159b9a','#193b5b','#d5a63b']),use_container_width=True)
+ else:chart_empty('Dim 1 در داده موجود نیست.')
+elif page=='Span & Leadership Metrics (DIM)':
+ st.subheader('شاخص‌های رهبری و گستره | Span & Leadership Metrics')
+ dcol=findcol(F,'Dim 1')
+ if dcol:
+  g=F.groupby(dcol,dropna=False).agg(Positions=('_orgkey','size'),Units=('_orgkey','nunique')).reset_index()
+  g['Leaders']=leaders/max(1,len(g)); st.plotly_chart(px.bar(g,x=dcol,y=['Positions','Units'],barmode='group',title='پست‌ها و واحدها برحسب Dim 1',color_discrete_sequence=['#159b9a','#193b5b']),use_container_width=True)
+ else:chart_empty('ابعاد سازمانی در داده موجود نیست.')
+elif page=='Span of Control':
+ st.subheader('گسترهٔ کنترل | Span of Control')
+ direct=findcol(F,'Direct Head Preson','Direct Head Person'); manager=findcol(F,'Manager Position','Manager','Reports To','Direct Position')
+ if manager and poscol:
+  rel=F[[manager,poscol]].copy(); rel=rel[rel[manager].map(key).ne('')]; span=rel.groupby(manager)[poscol].nunique().reset_index(name='Direct reports'); method='تقریب مبتنی بر کلید مدیر و تعداد پست‌های گزارش‌دهنده در دادهٔ جزئیات.'
+ else:
+  occcol=occupied
+  if occcol and hcount:
+   su=F.drop_duplicates('_orgkey').copy(); a1=num(su[occcol]); a2=num(su[hcount]).replace(0,np.nan); span=pd.DataFrame({'Direct reports':(a1/a2).fillna(0)}); method='تقریب واحدی: Positions Occupied ÷ Heads Count؛ یک مدیر به ازای هر Head شمارش شده.'
+  elif direct and poscol:
+   span=F.groupby(direct)[poscol].nunique().reset_index(name='Direct reports'); method='تقریب براساس Direct Head Person در فایل جزئیات.'
+  else:span=pd.DataFrame();method='ستون‌های لازم برای تقریب گسترهٔ کنترل موجود نیست.'
+ st.caption('روش: '+method)
+ if len(span):st.plotly_chart(px.histogram(span,x='Direct reports',nbins=20,title='توزیع گزارش‌دهندگان مستقیم / Span distribution',color_discrete_sequence=['#159b9a']),use_container_width=True)
+ else:chart_empty(method)
+elif page=='Leadership-to-Staff Ratio':
+ st.subheader('نسبت رهبری به کارکنان | Leadership-to-Staff Ratio')
+ ratio=leaders/employees if employees else 0
+ metric_card('رهبر به ازای کارکنان / Leaders per employee',f'{ratio:.1%}','gold')
+ dim=findcol(F,'Dim 1')
+ if dim:
+  g=F.groupby(dim).agg(Employees=('_orgkey','size')).reset_index();g['Leadership ratio']=ratio
+  st.plotly_chart(px.bar(g,x=dim,y='Leadership ratio',title='نسبت کلی به تفکیک Dim 1 (مبنای کلی)',color_discrete_sequence=['#d5a63b']),use_container_width=True)
+elif page=='Organizational Units':
+ st.subheader('واحدهای سازمانی | Organizational Units')
+ sv=F.drop_duplicates('_orgkey')
+ if hcount and vaccol:
+  chart=sv.assign(_heads=num(sv[hcount]),_vacancies=num(sv[vaccol]))
+  titlecol=unittext if unittext else codecol
+  chart=chart.head(40)
+  st.plotly_chart(px.bar(chart,x=titlecol,y=['_heads','_vacancies'],barmode='group',title='تعداد سرپرست و جای خالی به تفکیک واحد (۴۰ مورد اول)',labels={'_heads':'Heads Count','_vacancies':'Vacancies'},color_discrete_sequence=['#193b5b','#d5a63b']),use_container_width=True)
+ st.dataframe(sv.drop(columns=[c for c in sv.columns if any(x in c.casefold() for x in ['first name','last name','personnel no','head person','fname','lname'])],errors='ignore').head(500),use_container_width=True,hide_index=True)
+else:
+ st.subheader('کیفیت داده | Data Quality')
+ unmatched=int((D['_summary_match']!='both').sum()); map_unmatched=int(D[['Dim 1','Dim 2','Dim 3']].replace('',np.nan).isna().all(axis=1).sum())
+ c1,c2,c3=st.columns(3)
+ with c1:metric_card('جزئیات بدون تطبیق خلاصه / Summary unmatched',f'{unmatched:,}','gold')
+ with c2:metric_card('بدون هیچ Dim / No dimension match',f'{map_unmatched:,}','gold')
+ with c3:metric_card('واحدهای تکراری در خلاصه / Duplicate summary rows',f'{len(summary)-summary[sorg].map(key).nunique():,}','navy')
+ st.caption('نگاشت: HCM با Org.Unit اولویت دارد؛ سپس HRMS با MD_HR_ORGANIZATION_CODE برای پرکردن ابعاد خالی. تطبیق بر اساس کلید رشته‌ای نرمال‌شده است (عدد انتهایی .0 حذف می‌شود).')
+ st.dataframe(pd.DataFrame({'Source':['Positions CSV','Org summary XLSX','Mapping HCM','Mapping HRMS'],'Rows':[len(detail),len(summary),len(hcm),len(hrms)],'Status':['Loaded']*4}),hide_index=True,use_container_width=True)
+# filtered export + example data dictionary
+out=F.drop(columns=[c for c in F.columns if c.startswith('_')],errors='ignore')
+buf=io.BytesIO();out.to_csv(buf,index=False,encoding='utf-8-sig')
+st.download_button('دانلود دادهٔ فیلترشده / Download filtered joined data',buf.getvalue(),'filtered_od_data.csv','text/csv')
+dictionary=pd.DataFrame([('Org.Unit','کلید واحد در فایل جزئیات','Join key, normalized'),('Organizational unit','کلید واحد در خلاصه','Join key, normalized'),('Dim 1/2/3','ابعاد سازمانی','HCM first, HRMS fallback'),('Position','شناسه پست','Unique within org unit'),('Vacant','وضعیت خالی بودن پست','Employees exclude affirmative vacancy'),('Heads Count','تعداد سرپرستان در خلاصه','Fallback leadership metric'),('Vacancies','جایگاه‌های خالی در خلاصه','Unique org-unit summary')],columns=['Field','شرح فارسی','Definition'])
+st.download_button('دانلود نمونه فرهنگ داده / Download example data dictionary',dictionary.to_csv(index=False).encode('utf-8-sig'),'data_dictionary.csv','text/csv')
