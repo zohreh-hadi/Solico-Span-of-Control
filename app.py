@@ -24,6 +24,10 @@ html, body, [class*="css"], .stApp { font-family:'B Nazanin','Vazirmatn',Tahoma,
 .block-container { max-width:1540px; padding:1.2rem 2.2rem 2.5rem; }
 section[data-testid="stSidebar"] { background:#eef3f7; border-left:1px solid #d8e1e8; border-right:0; }
 section[data-testid="stSidebar"] > div { padding:1rem 1rem; }
+/* Keep the sidebar collapse control legible when the panel is closed. */
+[data-testid="collapsedControl"] { direction:ltr !important; text-align:center !important; }
+[data-testid="collapsedControl"] * { direction:ltr !important; text-align:center !important; }
+.stApp [data-testid="stSidebarCollapsedControl"] { direction:ltr !important; text-align:center !important; }
 .hero { background:linear-gradient(120deg,#0d233a 0%,#123c56 58%,#007788 100%); color:#fff; border-radius:18px; padding:22px 28px; margin-bottom:22px; box-shadow:0 10px 28px #0d233a22; }
 .hero .brand { color:#d7b451; font-size:15px; font-weight:700; letter-spacing:.4px; }
 .hero h1 { color:#fff; font-size:30px; margin:6px 0 2px; font-weight:800; }
@@ -37,6 +41,77 @@ section[data-testid="stSidebar"] > div { padding:1rem 1rem; }
 footer { visibility:hidden; }
 </style>
 """, unsafe_allow_html=True)
+
+# ---------- Exact Power Query Span of Control logic ----------
+def calculate_span_tables(org_df: pd.DataFrame, m01_df: pd.DataFrame):
+    """Translate the supplied Power Query head and subordinate traversals."""
+    def cleaned(v): return norm(v)
+    org = org_df.copy(); m = m01_df.copy()
+    unitc=find_col(org,"Organizational unit"); higherc=find_col(org,"Higher Org.Unit"); headc=find_col(org,"Head Position")
+    occc=find_col(org,"Positions Occupied"); countc=find_col(org,"Position Count")
+    posc=find_col(m,"Position"); persc=find_col(m,"Personnel No."); morgc=find_col(m,"Org.Unit")
+    jobc=find_col(m,"Job"); levelc=find_col(m,"Position Level Text")
+    for c in (unitc,higherc,headc): org[c]=org[c].map(cleaned)
+    for c in (posc,persc,morgc):
+        if c: m[c]=m[c].map(cleaned)
+    def first_map(df,key,val): return df.drop_duplicates(key,keep="first").set_index(key)[val].to_dict()
+    parent=first_map(org,unitc,higherc); ownhead=first_map(org,unitc,headc)
+    occupied={k:pd.to_numeric(v,errors="coerce") for k,v in first_map(org,unitc,occc).items()} if occc else {}
+    poscount={k:pd.to_numeric(v,errors="coerce") for k,v in first_map(org,unitc,countc).items()} if countc else {}
+    personnel=first_map(m,posc,persc); children={}
+    for _,r in org.iterrows(): children.setdefault(r[higherc],[]).append(r[unitc])
+    def valid(x): return x not in (None,"","0")
+    def find_emp(u,seen=()):
+        if not u or u in seen: return (None,None)
+        hp=ownhead.get(u); pn=personnel.get(hp) if hp else None
+        if valid(pn): return hp,pn
+        h=parent.get(u)
+        return find_emp(h,seen+(u,)) if h and h not in seen else (None,None)
+    def find_post(u,seen=()):
+        if not u or u in seen:return None
+        h=ownhead.get(u)
+        if valid(h):return h
+        par=parent.get(u)
+        return find_post(par,seen+(u,)) if par and par not in seen else None
+    empheads={u:find_emp(u) for u in ownhead}; postheads={u:find_post(u) for u in ownhead}
+    def number(d,k):
+        x=d.get(k,0); return 0 if pd.isna(x) else float(x)
+    def calc(u,head,counts,heads,visited=()):
+        if not u or u in visited:return (0,0)
+        th=tp=0
+        for ch in dict.fromkeys(children.get(u,[])):
+            cnt=number(counts,ch); chhead=heads.get(ch)
+            if cnt==0: a,b=calc(ch,head,counts,heads,visited+(u,))
+            elif chhead is not None and chhead != head: a,b=1,0
+            else:
+                a,b=calc(ch,head,counts,heads,visited+(u,)); b+=cnt
+            th+=a;tp+=b
+        return th,tp
+    mmeta=m.drop_duplicates(posc,keep="first").set_index(posc) if posc else pd.DataFrame()
+    employee=[]
+    uniq=[]
+    for u in ownhead:
+        hp,pn=empheads[u]
+        if valid(hp) and hp not in [r["Final Head Position"] for r in uniq]:
+            mi=mmeta.loc[hp] if hp in mmeta.index else {}
+            ou=cleaned(mi.get(morgc,"")) if isinstance(mi,pd.Series) else ""
+            uniq.append({"OrgUnit":ou,"Final Head Position":hp,"Job":mi.get(jobc) if isinstance(mi,pd.Series) else None,"Position Level Text":mi.get(levelc) if isinstance(mi,pd.Series) else None})
+    for r in uniq:
+        u=r["OrgUnit"]; h=r["Final Head Position"]
+        own=max(0,number(occupied,u)-1)
+        other=sum(number(occupied,k) for k,v in empheads.items() if v[0]==h and k!=u)
+        heads,_=calc(u,h,occupied,{k:v[0] for k,v in empheads.items()})
+        employee.append({**r,"Own Unit Employees":own,"Other Units Posts":other,"Heads of Sub-units":heads,"Span of Control":own+other+heads,"Calculation Method":"Span of Control (Employee)"})
+    position=[]
+    uq=[]
+    for u,h in postheads.items():
+        if valid(h) and h not in [r[1] for r in uq]: uq.append((u,h))
+    for u,h in uq:
+        own=max(0,number(poscount,u)-1); heads,posts=calc(u,h,poscount,postheads)
+        mi=mmeta.loc[h] if h in mmeta.index else {}
+        position.append({"OrgUnit":cleaned(mi.get(morgc,"")) if isinstance(mi,pd.Series) else "","Final Head Position":h,"Job":mi.get(jobc) if isinstance(mi,pd.Series) else None,"Position Level Text":mi.get(levelc) if isinstance(mi,pd.Series) else None,"OwnPosts":own,"Heads of Sub-units":heads,"Posts in Headless Sub-units":posts,"Span of Control":own+heads+posts,"Calculation Method":"Span Of Control (Position)"})
+    e=pd.DataFrame(employee); q=pd.DataFrame(position)
+    return e,q,pd.concat([e,q],ignore_index=True,sort=False)
 
 # ---------- Defensive helpers ----------
 def norm(v) -> str:
@@ -87,22 +162,24 @@ def unique_count(df, col): return int(df[col].map(norm).replace("", np.nan).nuni
 # ---------- Branding ----------
 st.markdown("""
 <div class="hero"><div class="brand">SOLICO GROUP  |  گروه سولیکو</div>
-<h1>مدیریت توسعه سازمان (OD)</h1><p>Organizational Development Dashboard · نمای مدیریتی ساختار، ظرفیت و دامنه کنترل</p></div>
+<h1>توسعه سازمان (OD)</h1></div>
 """, unsafe_allow_html=True)
 
 # ---------- Sidebar data sources ----------
 with st.sidebar:
     st.markdown("### منابع داده | Data Sources")
-    up_detail = st.file_uploader("گزارش M01 از SAP (فایل پرسنل و سمت‌ها - CSV)", type=["csv"], key="m01")
-    up_org = st.file_uploader("گزارش Organizational Unit از SAP (فایل خلاصه واحدها - XLSX)", type=["xlsx","xls"], key="org")
-    up_dim = st.file_uploader("فایل Dimension تهیه شده توسط واحد OD (فایل نگاشت ابعاد - XLSX)", type=["xlsx","xls"], key="dim")
-    st.caption("در صورت بارگذاری نشدن، فایل‌های محلی با نام‌های استاندارد به‌صورت خودکار خوانده می‌شوند.")
+    up_detail = st.file_uploader("گزارش M01", type=["csv"], key="m01")
+    up_org = st.file_uploader("گزارش Organizational Unit", type=["xlsx","xls"], key="org")
+    up_dim = st.file_uploader("فایل Dimension", type=["xlsx","xls"], key="dim")
+    for uploaded in (up_detail, up_org, up_dim):
+        if uploaded is not None:
+            st.caption(f"{uploaded.name}: {uploaded.size / (1024*1024):.2f} مگابایت")
 
 src_detail = source(up_detail, "2026.11.03.csv")
 src_org = source(up_org, "2026.11.03.XLSX")
 src_dim = source(up_dim, "2026.10.19.xlsx")
 if not src_detail or not src_org or not src_dim:
-    st.info("برای نمایش داشبورد، هر سه فایل منبع را در نوار کناری بارگذاری کنید یا فایل‌های استاندارد را کنار app.py قرار دهید.")
+    st.info("برای نمایش داشبورد، هر سه فایل منبع را بارگذاری کنید.")
     st.stop()
 
 try:
@@ -137,6 +214,9 @@ for dname in ["Dim 1", "Dim 2", "Dim 3"]:
     if dname not in D: D[dname] = ""
     D[dname] = D[dname].fillna("").map(norm)
 
+# Exact Power Query calculations on the unfiltered source tables.
+span_employee, span_position, span_table = calculate_span_tables(O, D)
+
 # ---------- Sidebar slicers ----------
 with st.sidebar:
     st.markdown("### فیلترها | Slicers")
@@ -147,9 +227,12 @@ with st.sidebar:
     unit_opts = unit_tbl[unit_tbl["_label"].str.contains(search, case=False, na=False)]["_label"].tolist() if search else unit_tbl["_label"].tolist()
     selected_units = st.multiselect("اسلایسر انتخاب و جستجوی واحد سازمانی - تک انتخابی یا چند انتخابی با کد و عنوان واحد", unit_opts)
     selected_dims = {}
+    dim_scope = D.copy()
     for dname in ["Dim 1", "Dim 2", "Dim 3"]:
-        vals = sorted(v for v in D[dname].unique() if v)
+        vals = sorted(v for v in dim_scope[dname].unique() if v)
         selected_dims[dname] = st.multiselect(dname, vals)
+        if selected_dims[dname]:
+            dim_scope = dim_scope[dim_scope[dname].isin(selected_dims[dname])]
 
 F = D.copy()
 if selected_units: F = F[F["_org"].isin([x.split(" — ")[0] for x in selected_units])]
@@ -230,8 +313,11 @@ with c2:
     else: st.info("ستون Is Head برای محاسبه نسبت فرماندهی وجود ندارد.")
 
 # ---------- Export ----------
+st.markdown('<div class="section-title">دامنه کنترل بر اساس منطق Power Query</div>', unsafe_allow_html=True)
+st.dataframe(span_table, use_container_width=True, hide_index=True)
 st.markdown('<div class="section-title">خروجی مدیریتی | Export</div>', unsafe_allow_html=True)
 export = unit_agg.copy()
 export.insert(0, "Selected Units", ", ".join(selected_units) if selected_units else "همه واحدها")
+st.download_button("دانلود جدول Span (CSV)", span_table.to_csv(index=False).encode("utf-8-sig"), "solico_span_of_control.csv", "text/csv")
 st.download_button("دانلود خلاصه دامنه کنترل (CSV)", export.to_csv(index=False).encode("utf-8-sig"), "solico_od_span_summary.csv", "text/csv")
 st.caption(f"منابع خوانده‌شده: M01 برابر {len(detail):,} ردیف، Organizational Unit برابر {len(org):,} ردیف، Dimension برابر {len(dim):,} ردیف | ردیف‌های پس از فیلتر: {len(F):,}")
