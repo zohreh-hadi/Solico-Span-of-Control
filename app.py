@@ -2,12 +2,14 @@
 """
 توسعه سازمان (OD) - گروه سولیکو
 """
-import streamlit as st
+import io
+import base64
 import pandas as pd
+import streamlit as st
 import plotly.express as px
 import plotly.graph_objects as go
 
-# تنظیمات صفحه
+# ----------------- تنظیمات پایه صفحه -----------------
 st.set_page_config(
     page_title="توسعه سازمان (OD) - گروه سولیکو",
     page_icon="🏢",
@@ -15,169 +17,299 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# استایل اختصاصی: راست‌چین کامل (RTL)، رنگ‌های برند سولیکو و فونت B Nazanin
-st.markdown("""
+# ----------------- تابع بارگذاری فونت محلی به Base64 -----------------
+def get_font_css(font_path="B Nazanin.TTF"):
+    try:
+        with open(font_path, "rb") as f:
+            data = base64.b64encode(f.read()).decode()
+        return f"""
+        @font-face {{
+            font-family: 'BNazaninCustom';
+            src: url(data:font/truetype;charset=utf-8;base64,{data}) format('truetype');
+            font-weight: normal;
+            font-style: normal;
+        }}
+        """
+    except Exception:
+        return ""
+
+font_face_rule = get_font_css("B Nazanin.TTF") or get_font_css("static/B-Nazanin.ttf")
+
+# ----------------- استایل RTL و رنگ‌های برند سولیکو -----------------
+SOLICO_NAVY = "#0B2545"
+SOLICO_BLUE = "#133A6B"
+SOLICO_LIGHT = "#3B82F6"
+SOLICO_RED = "#DC2626"
+
+st.markdown(f"""
 <style>
-@font-face {
-    font-family: 'BNazanin';
-    src: local('B Nazanin'), url('B Nazanin.TTF') format('truetype');
-}
-html, body, [class*="css"], .stApp, div, span, p, h1, h2, h3, h4, h5, h6 {
-    font-family: 'BNazanin', 'Vazirmatn', Tahoma, sans-serif !important;
+{font_face_rule}
+html, body, [class*="css"], .stApp, div, span, p, h1, h2, h3, h4, h5, h6, input, select, button {{
+    font-family: 'BNazaninCustom', 'B Nazanin', 'Vazirmatn', Tahoma, sans-serif !important;
     direction: rtl !important;
     text-align: right !important;
-}
-/* سایدبار و المان‌ها */
-section[data-testid="stSidebar"] {
+}}
+section[data-testid="stSidebar"] {{
     direction: rtl !important;
     text-align: right !important;
-    background-color: #F8F9FA;
-    border-left: 1px solid #E5E7EB;
-}
-/* کارت‌های KPI سولیکو */
-.kpi-card {
+    background-color: #F4F6F9;
+    border-left: 2px solid #E2E8F0;
+}}
+/* کارت‌های شاخص کلیدی KPI */
+.kpi-card {{
     background-color: #FFFFFF;
-    border: 1px solid #E5E7EB;
-    border-right: 5px solid #133A6B;
+    border: 1px solid #E2E8F0;
+    border-right: 5px solid {SOLICO_BLUE};
     border-radius: 8px;
-    padding: 16px;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.05);
-    text-align: right;
-}
-.kpi-title {
-    font-size: 14px;
-    color: #4B5563;
-    margin-bottom: 8px;
-}
-.kpi-value {
-    font-size: 26px;
+    padding: 18px 20px;
+    box-shadow: 0 2px 6px rgba(11, 37, 69, 0.06);
+}}
+.kpi-title {{
+    font-size: 16px;
+    color: #475569;
+    margin-bottom: 6px;
+}}
+.kpi-value {{
+    font-size: 30px;
     font-weight: bold;
-    color: #0B2545;
-}
+    color: {SOLICO_NAVY};
+}}
+.kpi-sub {{
+    font-size: 15px;
+    font-weight: normal;
+    margin-right: 6px;
+}}
+.main-header {{
+    background: linear-gradient(90deg, {SOLICO_NAVY} 0%, {SOLICO_BLUE} 100%);
+    color: #FFFFFF !important;
+    padding: 18px 24px;
+    border-radius: 10px;
+    margin-bottom: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}}
+.main-header h2 {{
+    color: #FFFFFF !important;
+    margin: 0;
+    font-size: 26px;
+}}
 </style>
 """, unsafe_allow_html=True)
 
-# ----------------- بارگذاری داده‌ها -----------------
-@st.cache_data
-def load_data():
-    try:
-        # فایل اصلی پوزیشن‌ها
-        df_m01 = pd.read_csv("2026.11.03.csv", low_memory=False)
-        # اعمال قاعده دقیق پست خالی: فقط Personnel No. == 0
-        df_m01['Personnel No.'] = pd.to_numeric(df_m01['Personnel No.'], errors='coerce').fillna(-1)
-        df_m01['Is_Vacant'] = df_m01['Personnel No.'] == 0
-        return df_m01
-    except Exception:
-        return pd.DataFrame()
+# ----------------- هدر اصلی صفحه -----------------
+st.markdown("""
+<div class="main-header">
+    <h2>توسعه سازمان (OD) - گروه سولیکو</h2>
+    <span style="font-size:15px; color:#CBD5E1 !important;">داشبورد تحلیل ساختار و حیطه نظارت</span>
+</div>
+""", unsafe_allow_html=True)
 
-df_raw = load_data()
-
-# ----------------- سایدبار: فیلترهای دائم سازمانی -----------------
+# ----------------- سایدبار: آپلود داده‌ها -----------------
 with st.sidebar:
-    st.markdown("<h3 style='color:#133A6B; text-align:center;'>گروه سولیکو | OD</h3>", unsafe_allow_html=True)
+    # نمایش لوگو در صورت وجود فایل آن در ریپازیتوری
+    try:
+        st.image("solico_group_logo.png", width=150)
+    except Exception:
+        st.markdown(f"<h3 style='color:{SOLICO_NAVY}; text-align:center;'>SOLICO GROUP</h3>", unsafe_allow_html=True)
+    
     st.markdown("---")
-    st.subheader("فیلترهای سازمانی")
+    st.markdown("### ۱. بارگذاری فایل‌های داده")
     
-    if not df_raw.empty:
-        # فیلتر ترکیبی واحد سازمانی (کد + نام)
-        df_raw['Org_Display'] = df_raw['Org.Unit'].astype(str) + " - " + df_raw['Org.Unit Text'].astype(str)
-        org_options = ["همه واحدها"] + sorted(df_raw['Org_Display'].dropna().unique().tolist())
-        selected_org = st.selectbox("انتخاب کد و عنوان واحد سازمانی:", org_options)
-        
-        # فیلتر رده پست سازمانی (Position Level)
-        level_options = ["همه سطوح"] + sorted(df_raw['Position Level'].dropna().astype(str).unique().tolist())
-        selected_level = st.selectbox("سطح پست (Position Level):", level_options)
-        
-        # اعمال فیلترها
-        filtered_df = df_raw.copy()
-        if selected_org != "همه واحدها":
-            filtered_df = filtered_df[filtered_df['Org_Display'] == selected_org]
-        if selected_level != "همه سطوح":
-            filtered_df = filtered_df[filtered_df['Position Level'].astype(str) == selected_level]
+    m01_file = st.file_uploader("فایل تفصیلی پست‌ها و پرسنل (M01 - CSV یا Excel)", type=["csv", "xlsx", "xls"], key="m01")
+    org_file = st.file_uploader("فایل خلاصه واحدهای سازمانی (اختیاری - Excel)", type=["xlsx", "xls"], key="org")
+    dim_file = st.file_uploader("فایل نگاشت ابعاد سازمانی Dim 1-3 (اختیاری - Excel)", type=["xlsx", "xls"], key="dim")
+    std_file = st.file_uploader("جدول استاندارد حیطه نظارت (اختیاری - CSV)", type=["csv"], key="std")
+
+# ----------------- توابع خواندن و پردازش -----------------
+@st.cache_data(show_spinner="در حال بارگذاری و پردازش داده‌ها...")
+def read_uploaded_file(file):
+    if file.name.lower().endswith(".csv"):
+        try:
+            return pd.read_csv(file, low_memory=False, encoding="utf-8-sig")
+        except Exception:
+            file.seek(0)
+            return pd.read_csv(file, low_memory=False, encoding="latin1")
     else:
-        filtered_df = pd.DataFrame()
-        st.warning("داده‌های اولیه یافت نشد.")
+        return pd.read_excel(file)
 
-# ----------------- محاسبات شاخص‌های کلیدی (KPIs) -----------------
-if not filtered_df.empty:
-    total_positions = filtered_df['Position'].nunique()
-    vacant_positions = filtered_df[filtered_df['Is_Vacant']]['Position'].nunique()
-    occupied_positions = total_positions - vacant_positions
-    vacancy_rate = (vacant_positions / total_positions * 100) if total_positions > 0 else 0
+if m01_file is None:
+    st.info("برای مشاهده گزارش، لطفاً از منوی سمت راست، **فایل تفصیلی پست‌ها (2026.11.03.csv)** را بارگذاری کنید.")
+    st.stop()
+
+# خواندن فایل اصلی
+df = read_uploaded_file(m01_file)
+df.columns = [str(c).strip() for c in df.columns]
+
+# اعمال دقیق قاعده پست خالی: منحصراً Personnel No. == 0
+if "Personnel No." not in df.columns:
+    st.error("ستون `Personnel No.` در فایل بارگذاری‌شده یافت نشد.")
+    st.stop()
+
+pers_num = pd.to_numeric(df["Personnel No."].astype(str).str.strip(), errors="coerce")
+df["Is_Vacant"] = pers_num == 0
+df["Is_Unknown"] = pers_num.isna()
+
+# اتصال به فایل ابعاد (Dim 1, Dim 2, Dim 3) در صورت آپلود
+dim_cols_available = []
+if dim_file is not None:
+    try:
+        xl = pd.ExcelFile(dim_file)
+        sheet_name = "HCM" if "HCM" in xl.sheet_names else xl.sheet_names[0]
+        df_dim = pd.read_excel(dim_file, sheet_name=sheet_name)
+        df_dim.columns = [str(c).strip() for c in df_dim.columns]
+        if "Org.Unit" in df_dim.columns and "Org.Unit" in df.columns:
+            df["Org.Unit_key"] = df["Org.Unit"].astype(str).str.strip()
+            df_dim["Org.Unit_key"] = df_dim["Org.Unit"].astype(str).str.strip()
+            target_dims = [c for c in ["Dim 1", "Dim 2", "Dim 3"] if c in df_dim.columns]
+            if target_dims:
+                df_dim_clean = df_dim[["Org.Unit_key"] + target_dims].drop_duplicates(subset=["Org.Unit_key"])
+                df = df.merge(df_dim_clean, on="Org.Unit_key", how="left")
+                dim_cols_available = target_dims
+    except Exception as e:
+        st.sidebar.warning(f"خطا در اتصال فایل ابعاد: {e}")
+
+# اتصال به لایه و واحد بالاتر از فایل خلاصه واحدها در صورت آپلود
+if org_file is not None:
+    try:
+        df_org = read_uploaded_file(org_file)
+        df_org.columns = [str(c).strip() for c in df_org.columns]
+        org_key_col = "Organizational unit" if "Organizational unit" in df_org.columns else ("Org.Unit" if "Org.Unit" in df_org.columns else None)
+        if org_key_col and "Org.Unit" in df.columns:
+            df["Org.Unit_key"] = df["Org.Unit"].astype(str).str.strip()
+            df_org["Org.Unit_key"] = df_org[org_key_col].astype(str).str.strip()
+            extra_cols = [c for c in ["Org. Unit Layer", "Higher Org.Unit"] if c in df_org.columns and c not in df.columns]
+            if extra_cols:
+                df = df.merge(df_org[["Org.Unit_key"] + extra_cols].drop_duplicates(subset=["Org.Unit_key"]), on="Org.Unit_key", how="left")
+    except Exception:
+        pass
+
+# ----------------- سایدبار: فیلترهای دائم و آبشاری -----------------
+filtered_df = df.copy()
+
+with st.sidebar:
+    st.markdown("---")
+    st.markdown("### ۲. فیلترهای سازمانی")
     
-    # حیطه نظارت میانگین
-    span_avg = filtered_df.groupby('Higher Org.Unit')['Position'].count().mean() if 'Higher Org.Unit' in filtered_df.columns else 0
+    # فیلترهای آبشاری Dim 1 تا Dim 3
+    for d_col in dim_cols_available:
+        vals = ["همه"] + sorted(filtered_df[d_col].dropna().astype(str).unique().tolist())
+        sel = st.selectbox(f"{d_col}:", vals, key=f"f_{d_col}")
+        if sel != "همه":
+            filtered_df = filtered_df[filtered_df[d_col].astype(str) == sel]
 
-    # نمایش ردیف شاخص‌ها
-    col1, col2, col3, col4 = st.columns(4)
-    with col1:
-        st.markdown(f"""
-        <div class="kpi-card">
-            <div class="kpi-title">ظرفیت کل سازمانی (پست‌ها)</div>
-            <div class="kpi-value">{total_positions:,}</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with col2:
-        st.markdown(f"""
-        <div class="kpi-card">
-            <div class="kpi-title">پست‌های متصدی‌دار</div>
-            <div class="kpi-value">{occupied_positions:,}</div>
-        </div>
-        """, unsafe_allow_html=True)
-    with col3:
-        st.markdown(f"""
-        <div class="kpi-card">
-            <div class="kpi-title">پست‌های بلاتصدی (خالی)</div>
-            <div class="kpi-value">{vacant_positions:,} <span style="font-size:14px;color:#DC2626;">({vacancy_rate:.1f}%)</span></div>
-        </div>
-        """, unsafe_allow_html=True)
-    with col4:
-        st.markdown(f"""
-        <div class="kpi-card">
-            <div class="kpi-title">حیطه نظارت میانگین</div>
-            <div class="kpi-value">{span_avg:.1f}</div>
-        </div>
-        """, unsafe_allow_html=True)
+    # فیلتر ترکیبی کد و نام واحد سازمانی
+    if "Org.Unit" in filtered_df.columns:
+        org_txt = filtered_df["Org.Unit Text"].astype(str) if "Org.Unit Text" in filtered_df.columns else ""
+        filtered_df["Org_Display"] = filtered_df["Org.Unit"].astype(str) + " - " + org_txt
+        org_opts = ["همه واحدها"] + sorted(filtered_df["Org_Display"].dropna().unique().tolist())
+        sel_org = st.selectbox("کد و عنوان واحد سازمانی:", org_opts)
+        if sel_org != "همه واحدها":
+            filtered_df = filtered_df[filtered_df["Org_Display"] == sel_org]
 
-    st.markdown("<br>", unsafe_allow_html=True)
+    # فیلتر لایه سازمانی
+    if "Org. Unit Layer" in filtered_df.columns:
+        layer_opts = ["همه لایه‌ها"] + sorted(filtered_df["Org. Unit Layer"].dropna().astype(str).unique().tolist())
+        sel_layer = st.selectbox("لایه سازمانی:", layer_opts)
+        if sel_layer != "همه لایه‌ها":
+            filtered_df = filtered_df[filtered_df["Org. Unit Layer"].astype(str) == sel_layer]
 
-    # ----------------- نمودارهای تعاملی Power BI -----------------
-    c_chart1, c_chart2 = st.columns(2)
-    
-    # پالت رنگی سولیکو
-    solico_blue = "#133A6B"
-    solico_light_blue = "#3B82F6"
-    solico_gray = "#9CA3AF"
-    solico_red = "#EF4444"
+    # فیلتر سطح پست
+    if "Position Level" in filtered_df.columns:
+        lvl_opts = ["همه سطوح"] + sorted(filtered_df["Position Level"].dropna().astype(str).unique().tolist())
+        sel_lvl = st.selectbox("سطح پست (Position Level):", lvl_opts)
+        if sel_lvl != "همه سطوح":
+            filtered_df = filtered_df[filtered_df["Position Level"].astype(str) == sel_lvl]
 
-    with c_chart1:
-        st.markdown("##### وضعیت ظرفیت و پست‌های بلاتصدی بر حسب سطح")
-        level_agg = filtered_df.groupby('Position Level').agg(
-            تصدی=('Is_Vacant', lambda x: (~x).sum()),
-            خالی=('Is_Vacant', 'sum')
-        ).reset_index()
+# یکتاسازی در سطح پست (Unique Position Grain)
+pos_df = filtered_df.drop_duplicates(subset=["Position"]) if "Position" in filtered_df.columns else filtered_df
+
+# ----------------- محاسبات و نمایش ردیف KPI -----------------
+total_pos = len(pos_df)
+vacant_pos = int(pos_df["Is_Vacant"].sum())
+occupied_pos = total_pos - vacant_pos - int(pos_df["Is_Unknown"].sum())
+vac_rate = (vacant_pos / total_pos * 100) if total_pos > 0 else 0
+
+span_col = "Higher Org.Unit" if "Higher Org.Unit" in pos_df.columns else "Org.Unit"
+avg_span = pos_df.groupby(span_col)["Position"].count().mean() if span_col in pos_df.columns and total_pos > 0 else 0
+
+k1, k2, k3, k4 = st.columns(4)
+with k1:
+    st.markdown(f'<div class="kpi-card"><div class="kpi-title">کل پست‌های سازمانی</div><div class="kpi-value">{total_pos:,}</div></div>', unsafe_allow_html=True)
+with k2:
+    st.markdown(f'<div class="kpi-card"><div class="kpi-title">پست‌های متصدی‌دار</div><div class="kpi-value">{occupied_pos:,}</div></div>', unsafe_allow_html=True)
+with k3:
+    st.markdown(f'<div class="kpi-card" style="border-right-color:{SOLICO_RED};"><div class="kpi-title">پست‌های بلاتصدی (خالی)</div><div class="kpi-value">{vacant_pos:,}<span class="kpi-sub" style="color:{SOLICO_RED};">({vac_rate:.1f}%)</span></div></div>', unsafe_allow_html=True)
+with k4:
+    st.markdown(f'<div class="kpi-card" style="border-right-color:{SOLICO_LIGHT};"><div class="kpi-title">میانگین حیطه نظارت</div><div class="kpi-value">{avg_span:.1f}</div></div>', unsafe_allow_html=True)
+
+st.markdown("<br>", unsafe_allow_html=True)
+
+# ----------------- نمودارهای اصلی -----------------
+c1, c2 = st.columns(2)
+
+with c1:
+    if "Position Level" in pos_df.columns:
+        st.markdown("#### وضعیت تصدی و بلاتصدی بر حسب سطح پست")
+        lvl_agg = pos_df.groupby(pos_df["Position Level"].astype(str)).agg(
+            متصدی=("Is_Vacant", lambda x: (~x).sum()),
+            خالی=("Is_Vacant", "sum")
+        ).reset_index().sort_values(by="متصدی", ascending=False)
 
         fig1 = go.Figure(data=[
-            go.Bar(name='متصدی‌دار', x=level_agg['Position Level'].astype(str), y=level_agg['تصدی'], marker_color=solico_blue),
-            go.Bar(name='بلاتصدی', x=level_agg['Position Level'].astype(str), y=level_agg['خالی'], marker_color=solico_red)
+            go.Bar(name="متصدی‌دار", x=lvl_agg["Position Level"], y=lvl_agg["متصدی"], marker_color=SOLICO_BLUE),
+            go.Bar(name="بلاتصدی", x=lvl_agg["Position Level"], y=lvl_agg["خالی"], marker_color=SOLICO_RED),
         ])
-        fig1.update_layout(barmode='stack', font_family='BNazanin', height=350, margin=dict(l=20, r=20, t=30, b=20))
+        fig1.update_layout(
+            barmode="stack",
+            font=dict(family="BNazaninCustom, B Nazanin, Tahoma", size=14),
+            height=380,
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+            margin=dict(l=15, r=15, t=40, b=20),
+            xaxis_title="سطح پست",
+            yaxis_title="تعداد پست"
+        )
         st.plotly_chart(fig1, use_container_width=True)
 
-    with c_chart2:
-        st.markdown("##### بیشترین پست‌های بلاتصدی در واحدهای سازمانی")
-        unit_agg = filtered_df[filtered_df['Is_Vacant']].groupby('Org.Unit Text')['Position'].count().nlargest(10).reset_index()
+with c2:
+    if "Org.Unit Text" in pos_df.columns:
+        st.markdown("#### ۱۰ واحد با بیشترین پست بلاتصدی")
+        top_vac = pos_df[pos_df["Is_Vacant"]].groupby("Org.Unit Text")["Position"].count().nlargest(10).reset_index()
+        top_vac = top_vac.sort_values(by="Position", ascending=True)
         fig2 = px.bar(
-            unit_agg,
-            x='Position',
-            y='Org.Unit Text',
-            orientation='h',
-            color_discrete_sequence=[solico_blue]
+            top_vac,
+            x="Position",
+            y="Org.Unit Text",
+            orientation="h",
+            color_discrete_sequence=[SOLICO_NAVY],
+            text="Position"
         )
-        fig2.update_layout(font_family='BNazanin', height=350, xaxis_title="تعداد پست خالی", yaxis_title="", margin=dict(l=20, r=20, t=30, b=20))
+        fig2.update_layout(
+            font=dict(family="BNazaninCustom, B Nazanin, Tahoma", size=14),
+            height=380,
+            margin=dict(l=15, r=15, t=40, b=20),
+            xaxis_title="تعداد پست خالی",
+            yaxis_title=""
+        )
         st.plotly_chart(fig2, use_container_width=True)
 
-    # جدول تفصیلی داده‌ها
-    st.markdown("##### فهرست تفصیلی پست‌ها و حیطه نظارت")
-    display_cols = ['Org.Unit', 'Org.Unit Text', 'Position', 'Position Text', 'Position Level', 'Is_Vacant']
-    st.dataframe(filtered_df[display_cols].rename(columns={'Is_Vacant': 'وضعیت بلاتصدی'}), use_container_width=True, height=250)
+# ----------------- تحلیل حیطه نظارت -----------------
+st.markdown("---")
+st.markdown("#### تحلیل حیطه نظارت واحدها")
+
+if "Org.Unit" in pos_df.columns:
+    span_tbl = pos_df.groupby(["Org.Unit", "Org.Unit Text"] if "Org.Unit Text" in pos_df.columns else ["Org.Unit"]).agg(
+        کل_پست=("Position", "count"),
+        بلاتصدی=("Is_Vacant", "sum")
+    ).reset_index()
+    span_tbl["متصدی"] = span_tbl["کل_پست"] - span_tbl["بلاتصدی"]
+    span_tbl = span_tbl.sort_values(by="کل_پست", ascending=False)
+
+    tab1, tab2 = st.tabs(["فهرست حیطه نظارت واحدها", "خروجی اکسل / جزئیات پست‌ها"])
+    with tab1:
+        st.dataframe(span_tbl, use_container_width=True, height=340)
+    with tab2:
+        show_cols = [c for c in ["Org.Unit", "Org.Unit Text", "Position", "Position Text", "Position Level", "Is_Vacant"] + dim_cols_available if c in pos_df.columns]
+        st.dataframe(pos_df[show_cols].rename(columns={"Is_Vacant": "بلاتصدی"}), use_container_width=True, height=340)
+        csv_bytes = pos_df[show_cols].to_csv(index=False).encode("utf-8-sig")
+        st.download_button("دانلود خروجی فیلترشده (CSV)", data=csv_bytes, file_name="solico_od_export.csv", mime="text/csv")
