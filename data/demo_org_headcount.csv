@@ -1,0 +1,6 @@
+org_unit,dim_1,dim_2,dim_3,employee_count,position_count,leadership_employee_count,leadership_position_count
+Corporate Finance,Corporate,Finance,Planning,48,45,9,8
+Corporate HR,Corporate,HR,People,48,45,9,8
+Plant A,Operations,Manufacturing,Plant A,81,75,15,14
+Plant B,Operations,Manufacturing,Plant B,81,75,15,14
+Logistics,Operations,Supply Chain,Logistics,48,45,9,8

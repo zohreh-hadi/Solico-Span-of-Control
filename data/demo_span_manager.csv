@@ -1,0 +1,27 @@
+manager_position_id,org_unit,dim_1,dim_2,dim_3,job,position_level,manager_employee_count,manager_position_count,standard_min,standard_max
+M-001,Corporate Finance,Corporate,Finance,Planning,Manager,L3,0,1,3,8
+M-002,Corporate Finance,Corporate,Finance,Planning,Senior Manager,L4,5,5,3,8
+M-003,Corporate Finance,Corporate,Finance,Planning,Manager,L5,7,7,3,8
+M-004,Corporate Finance,Corporate,Finance,Planning,Senior Manager,L3,0,1,3,8
+M-005,Corporate HR,Corporate,HR,People,Manager,L3,0,1,3,8
+M-006,Corporate HR,Corporate,HR,People,Senior Manager,L4,5,5,3,8
+M-007,Corporate HR,Corporate,HR,People,Manager,L5,7,7,3,8
+M-008,Corporate HR,Corporate,HR,People,Senior Manager,L3,0,1,3,8
+M-009,Plant A,Operations,Manufacturing,Plant A,Manager,L3,0,1,3,8
+M-010,Plant A,Operations,Manufacturing,Plant A,Senior Manager,L4,5,5,3,8
+M-011,Plant A,Operations,Manufacturing,Plant A,Manager,L5,7,7,3,8
+M-012,Plant A,Operations,Manufacturing,Plant A,Senior Manager,L3,0,1,3,8
+M-013,Plant A,Operations,Manufacturing,Plant A,Manager,L4,11,12,3,8
+M-014,Plant A,Operations,Manufacturing,Plant A,Senior Manager,L5,13,13,3,8
+M-015,Plant A,Operations,Manufacturing,Plant A,Manager,L3,0,1,3,8
+M-016,Plant B,Operations,Manufacturing,Plant B,Manager,L3,0,1,3,8
+M-017,Plant B,Operations,Manufacturing,Plant B,Senior Manager,L4,5,5,3,8
+M-018,Plant B,Operations,Manufacturing,Plant B,Manager,L5,7,7,3,8
+M-019,Plant B,Operations,Manufacturing,Plant B,Senior Manager,L3,0,1,3,8
+M-020,Plant B,Operations,Manufacturing,Plant B,Manager,L4,11,12,3,8
+M-021,Plant B,Operations,Manufacturing,Plant B,Senior Manager,L5,13,13,3,8
+M-022,Plant B,Operations,Manufacturing,Plant B,Manager,L3,0,1,3,8
+M-023,Logistics,Operations,Supply Chain,Logistics,Manager,L3,0,1,3,8
+M-024,Logistics,Operations,Supply Chain,Logistics,Senior Manager,L4,5,5,3,8
+M-025,Logistics,Operations,Supply Chain,Logistics,Manager,L5,7,7,3,8
+M-026,Logistics,Operations,Supply Chain,Logistics,Senior Manager,L3,0,1,3,8
