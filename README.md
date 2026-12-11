@@ -1,40 +1,23 @@
-# OD Report Web App | اپلیکیشن وب گزارش ساختار سازمانی
+# Solico Organization Development Dashboard
 
-این پروژه یک معادل تعاملی و تقریبی برای صفحات گزارش OD است که بر اساس metadata صفحه و مدل PBIX ساخته شده است. DAX، روابط مدل و ردیف‌های واقعی از فایل PBIX استخراج نشده‌اند؛ نتایج را پیش از استفاده رسمی با مدل Power BI تطبیق دهید. داده‌های `data/` ساختگی و صرفاً برای نمایش هستند.
+A Streamlit dashboard for reviewing organizational structure, workforce records, vacancies, data quality, and span of control.
 
-## یکی از دو روش ورود داده
+## Run
 
-**۱) خواندن workbook از مسیر محلی ویندوز (هر بار اجرای مجدد):** در PowerShell از پوشه پروژه اجرا کنید:
-
-```powershell
-.\run-local.ps1 -WorkbookPath "C:\Users\Your Name\Desktop\OD data.xlsx"
-```
-
-مسیرهای دارای فاصله یا حروف فارسی را داخل کوتیشن بگذارید. برنامه فایل تنظیم‌شده در `OD_DATA_WORKBOOK` را در هر rerun دوباره می‌خواند؛ داده از رایانه‌ای خوانده می‌شود که Streamlit روی آن اجراست. دکمه Refresh data نیز اجرای مجدد را انجام می‌دهد. در این حالت فایل اکسل روی رایانه شما می‌ماند.
-
-**۲) بارگذاری workbook از سایدبار:** در برنامه، گزینه Upload standard Excel workbook را بزنید. فایل بارگذاری‌شده اولویت دارد و فقط برای نشست مرورگر فعلی استفاده می‌شود؛ با Clear uploaded workbook می‌توان آن را پاک کرد تا مسیر محلی تنظیم‌شده فعال شود. اگر فایل بارگذاری نشده باشد، مسیر محلی خوانده می‌شود. اگر هیچ‌کدام تنظیم نشده باشند، برنامه فقط آن‌وقت demo ساختگی را نشان می‌دهد. مسیر محلی ناموجود یا workbook نامعتبر خطای روشن می‌دهد و به demo برنمی‌گردد.
-
-برای اجرای بدون مسیر محلی، نصب و اجرای معمول:
-
-```powershell
+```bash
 pip install -r requirements.txt
-python -m streamlit run app.py
+streamlit run app.py
 ```
 
-## اشتراک‌گذاری در شبکه محلی
+Upload the organizational structure, organizational unit report, and position/personnel detail files in the sidebar. CSV and Excel files are supported. Vacancy records are identified only when `Personnel No.` equals zero. The span of control table counts direct reports by manager and assigns each manager to a configurable band.
 
-به‌طور پیش‌فرض برنامه فقط روی localhost در دسترس است. در صورت نیاز و فقط روی میزبان/شبکه مورد تأیید IT:
+## Example span of control CSV
 
-```powershell
-.\run-local.ps1 -WorkbookPath "C:\مسیر\فایل اکسل.xlsx" -ShareOnLan -Port 8501
+```csv
+Manager ID,Employee ID,Org.Unit
+M001,E101,50003237
+M001,E102,50003237
+M002,E103,50003238
 ```
 
-فعال‌کردن LAN باعث می‌شود دستگاه‌هایی که به میزبان دسترسی شبکه‌ای دارند بتوانند برنامه و داده‌های HR آن را ببینند. برای این کار از میزبان محافظت‌شده و شبکه/VPN سازمانی با تأیید IT استفاده کنید؛ برنامه را با داده HR روی اینترنت عمومی منتشر نکنید. در حالت محلی، داده روی رایانه میزبان می‌ماند اما فعال‌کردن LAN دسترسی دیگران را ممکن می‌کند.
-
-## قالب ورودی و قواعد
-
-هر دو روش به workbook استاندارد Excel (`.xlsx`) با دو شیت دقیق `Span_Manager` و `Org_Headcount` نیاز دارند. نام ستون‌ها و grain هر شیت در [docs/INPUT_SCHEMA.md](docs/INPUT_SCHEMA.md) آمده است. فایل باید با همین schema آماده شده باشد؛ فایل خام Power BI ممکن است برای رسیدن به این ساختار به همان Power Query transformations نیاز داشته باشد. برنامه تبدیل‌های Power Query را به‌طور خودکار حدس نمی‌زند.
-
-## انتشار و وضعیت تطبیق
-
-این پروژه حاوی داده واقعی یا secrets نیست؛ workbook واقعی را به repository اضافه نکنید. Streamlit Community Cloud یا هر deployment عمومی را برای داده محرمانه فقط با تأیید سازمان و کنترل دسترسی مناسب در نظر بگیرید. صفحات موجود visual equivalents هستند و parity با DAX تضمین نمی‌شود.
+For span calculations, use one row per direct report and include a manager identifier column named `Direct Head Preson` (as in the supplied SAP extract) or `Direct Head Person`. The app is presented in Persian with right-to-left layout and embeds B Nazanin.
