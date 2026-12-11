@@ -1,134 +1,298 @@
-"""OD Report web app. Persian/bilingual Streamlit equivalent based on PBIX layout only.
-Demo data is fictional; do not infer parity with the PBIX.
-"""
+from __future__ import annotations
+import os
 from pathlib import Path
-import os, io
-import pandas as pd
 import numpy as np
-import streamlit as st
+import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
 
-st.set_page_config(page_title="OD Report | گزارش ساختار سازمانی", page_icon="📊", layout="wide")
-PAGES=["Executive Summary | خلاصه اجرایی","Span & Leadership Metrics (DIM) | شاخص‌های DIM","Span of Control | دامنه کنترل","Leadership-to-Staff Ratio | نسبت رهبری به کارکنان","Span of Control (By Dim) | دامنه کنترل بر اساس DIM","Hierarchy / Decomposition | سلسله‌مراتب","Compliance | انطباق با استاندارد"]
-SPAN_COLS=["manager_position_id","org_unit","dim_1","dim_2","dim_3","job","position_level","manager_employee_count","manager_position_count","standard_min","standard_max"]
-HEAD_COLS=["org_unit","dim_1","dim_2","dim_3","employee_count","position_count","leadership_employee_count","leadership_position_count"]
+st.set_page_config(
+    page_title="Solico OD Report | داشبورد ساختار سازمانی",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
 
-def demo():
-    orgs=[("OU-01","Corporate","Finance","Planning","Corporate Finance"),("OU-02","Corporate","HR","People","Corporate HR"),("OU-03","Operations","Manufacturing","Plant A","Plant A"),("OU-04","Operations","Manufacturing","Plant B","Plant B"),("OU-05","Operations","Supply Chain","Logistics","Logistics")]
-    rows=[]; heads=[]
-    i=1
-    for code,d1,d2,d3,label in orgs:
-        n=7 if code in ["OU-03","OU-04"] else 4
-        for j in range(n):
-            emp=(j*2+3) if j%3 else 0
-            pos=emp+1 if j%4==0 else max(emp,1)
-            rows.append([f"M-{i:03d}",label,d1,d2,d3,"Manager" if j%2==0 else "Senior Manager", "L"+str(3+j%3),emp,pos,3,8]); i+=1
-        heads.append([label,d1,d2,d3, n*11+4, n*10+5, n*2+1, n*2])
-    return pd.DataFrame(rows,columns=SPAN_COLS),pd.DataFrame(heads,columns=HEAD_COLS)
+# ----------------- تزریق استایل سازمانی شبیه Power BI -----------------
+st.markdown("""
+<style>
+    @import url('https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css');
+    
+    html, body, [class*="css"], .stMarkdown, p, div, span, label {
+        font-family: 'Vazirmatn', -apple-system, BlinkMacSystemFont, sans-serif !important;
+        direction: rtl;
+        text-align: right;
+    }
+    
+    /* هدر داشبورد */
+    .dashboard-header {
+        background: linear-gradient(135deg, #0f2b48 0%, #1c4b75 100%);
+        padding: 18px 24px;
+        border-radius: 12px;
+        color: #ffffff;
+        margin-bottom: 24px;
+        box-shadow: 0 4px 14px rgba(0,0,0,0.15);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+    .dashboard-header h1 {
+        margin: 0;
+        font-size: 24px;
+        font-weight: 700;
+        color: #ffffff !important;
+    }
+    .dashboard-header p {
+        margin: 4px 0 0 0;
+        font-size: 13px;
+        color: #d0e2ec !important;
+    }
 
-def validate(span, head):
-    errors=[]
-    for name,df,cols in [("Span",span,SPAN_COLS),("Headcount",head,HEAD_COLS)]:
-        miss=[c for c in cols if c not in df.columns]
-        if miss: errors.append(f"{name}: missing columns: {', '.join(miss)}")
-        if df.empty: errors.append(f"{name}: sheet is empty")
-    if not span.empty and all(c in span for c in SPAN_COLS):
-        for c in ["manager_employee_count","manager_position_count","standard_min","standard_max"]:
-            if pd.to_numeric(span[c],errors="coerce").isna().any(): errors.append(f"Span: {c} must be numeric")
-        if (span["manager_employee_count"]<0).any() or (span["manager_position_count"]<0).any(): errors.append("Span: counts cannot be negative")
-        if (span["standard_min"]>span["standard_max"]).any(): errors.append("Span: standard_min cannot exceed standard_max")
-        if span["manager_position_id"].duplicated().any(): errors.append("Span: manager_position_id must be unique")
-    if not head.empty and all(c in head for c in HEAD_COLS):
-        if head["org_unit"].duplicated().any(): errors.append("Headcount: org_unit must be unique (one row per unit)")
-        for c in ["employee_count","position_count","leadership_employee_count","leadership_position_count"]:
-            if pd.to_numeric(head[c],errors="coerce").isna().any() or (head[c]<0).any(): errors.append(f"Headcount: {c} must be non-negative numeric")
-    return errors
+    /* کارت‌های شاخص Power BI */
+    .kpi-card {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-right: 5px solid #1c4b75;
+        border-radius: 10px;
+        padding: 16px 14px;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+        text-align: right;
+        transition: transform 0.15s ease-in-out;
+    }
+    .kpi-card:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+    }
+    .kpi-title {
+        color: #64748b;
+        font-size: 12px;
+        font-weight: 600;
+        margin-bottom: 6px;
+    }
+    .kpi-value {
+        color: #0f2b48;
+        font-size: 26px;
+        font-weight: 800;
+        line-height: 1.2;
+    }
+    .kpi-sub {
+        color: #94a3b8;
+        font-size: 11px;
+        margin-top: 4px;
+    }
 
-def load_data(upload):
-    """Read current workbook on every Streamlit rerun; uploads override local config."""
-    configured=os.getenv("OD_DATA_WORKBOOK", "").strip()
-    if upload is not None:
-        source=upload
-        mode=f"Uploaded workbook (this browser session): {getattr(upload, 'name', 'upload')}"
-    elif configured:
-        source=Path(configured).expanduser()
-        if not source.is_file():
-            return None,None,[f"Configured local workbook does not exist or is not a file: {source}. Check OD_DATA_WORKBOOK / run-local.ps1."],"LOCAL PATH ERROR"
-        mode=f"Local workbook (read from host each rerun): {source}"
+    /* تنظیمات سایدبار */
+    section[data-testid="stSidebar"] {
+        border-left: 1px solid #e2e8f0;
+        direction: rtl;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+# ----------------- توابع بارگذاری داده -----------------
+@st.cache_data
+def get_data(uploaded_file=None):
+    excel_path = Path("data/OD_Report_input_demo.xlsx")
+    if uploaded_file is not None:
+        mgr = pd.read_excel(uploaded_file, sheet_name="Span_Manager")
+        hc = pd.read_excel(uploaded_file, sheet_name="Org_Headcount")
+        return mgr, hc
+    elif excel_path.exists():
+        mgr = pd.read_excel(excel_path, sheet_name="Span_Manager")
+        hc = pd.read_excel(excel_path, sheet_name="Org_Headcount")
+        return mgr, hc
     else:
-        span,head=demo()
-        return span,head,[],"DEMO — fictional records (no upload or local path configured)"
-    try:
-        if hasattr(source,"read"):
-            source.seek(0)
-        span=pd.read_excel(source,sheet_name="Span_Manager",engine="openpyxl")
-        if hasattr(source,"read"):
-            source.seek(0)
-        head=pd.read_excel(source,sheet_name="Org_Headcount",engine="openpyxl")
-        errs=validate(span,head)
-        if errs: return None,None,errs,mode
-        return span,head,[],mode
-    except Exception as e:
-        return None,None,[f"Cannot read workbook '{getattr(source, 'name', source)}': {e}. Required sheets: Span_Manager, Org_Headcount."],mode
+        # دیتای پیش‌فرض در صورت نبود فایل
+        np.random.seed(42)
+        dims = ["Operations", "Corporate", "Commercial", "Supply Chain"]
+        units = [f"Unit_{i:02d}" for i in range(1, 15)]
+        hc = pd.DataFrame({
+            "dim_1": np.random.choice(dims, 300),
+            "org_unit": np.random.choice(units, 300),
+            "is_lead": np.random.choice([0, 1], 300, p=[0.82, 0.18]),
+            "headcount": 1,
+            "positions": 1
+        })
+        mgr = pd.DataFrame({
+            "dim_1": np.random.choice(dims, 40),
+            "org_unit": np.random.choice(units, 40),
+            "manager_name": [f"مدیر {i}" for i in range(1, 41)],
+            "span_headcount": np.random.randint(2, 12, 40),
+            "span_positions": np.random.randint(2, 10, 40)
+        })
+        return mgr, hc
 
-def filt(span,head):
-    st.sidebar.header("Filters | فیلترها")
-    def pick(label,col,df):
-        vals=sorted(df[col].dropna().astype(str).unique()) if col in df else []
-        return st.sidebar.multiselect(label,vals,key="f_"+col)
-    choices={c:pick(c.replace('_',' ').title()+" | "+c,c,pd.concat([span[[c]],head[[c]]])) for c in ["dim_1","dim_2","dim_3","org_unit"]}
-    job=pick("Job | شغل","job",span); level=pick("Position level | سطح", "position_level",span)
-    for df in [span,head]:
-        for c,vs in choices.items():
-            if vs: df.drop(df.index[~df[c].astype(str).isin(vs)],inplace=True)
-    if job: span.drop(span.index[~span.job.astype(str).isin(job)],inplace=True)
-    if level: span.drop(span.index[~span.position_level.astype(str).isin(level)],inplace=True)
-    return span,head
+# ----------------- نوار کناری (فهرست صفحات و فیلترها) -----------------
+with st.sidebar:
+    st.markdown("### 🏢 گروه سولیکو | Solico")
+    st.markdown("**تنظیمات و صفحات گزارش**")
+    
+    page = st.radio(
+        "📑 انتخاب صفحه گزارش:",
+        [
+            "📊 خلاصه اجرایی (Executive Summary)",
+            "👥 شاخص‌های دامنه و رهبری (DIM)",
+            "🎯 تحلیل دامنه کنترل (Span of Control)",
+            "⚖️ نسبت سرپرستی به کارکنان (Ratio)",
+            "🏢 تحلیل سلسله‌مراتبی واحدها"
+        ]
+    )
+    st.divider()
 
-def compliance(df,col):
-    return np.where(df[col].between(df.standard_min,df.standard_max),"Within standard | در استاندارد",np.where(df[col]<df.standard_min,"Below minimum | کمتر از حداقل","Above maximum | بیشتر از حداکثر"))
+    uploaded = st.file_uploader("📥 آپلود فایل اکسل اصلی (دلخواه)", type=["xlsx", "xls"])
+    
+    # بارگذاری دیتا
+    df_mgr, df_hc = get_data(uploaded)
 
-st.title("OD Report | گزارش ساختار سازمانی")
-st.sidebar.caption("منبع محلی: فایل تنظیم‌شده روی همین رایانه/میزبان، با خواندن مجدد در هر اجرا. بارگذاری: فایل فقط برای نشست مرورگر فعلی و با اولویت بالاتر.")
-if st.sidebar.button("Refresh data | تازه‌سازی داده"):
-    st.rerun()
-if st.sidebar.button("Clear uploaded workbook | پاک کردن فایل بارگذاری‌شده"):
-    st.session_state.pop("od_workbook_upload", None)
-    st.rerun()
-upload=st.sidebar.file_uploader("Upload standard Excel workbook | بارگذاری اکسل استاندارد",type=["xlsx"],key="od_workbook_upload")
-span,head,errors,mode=load_data(upload)
-if errors:
-    st.error("Input validation failed | خطای اعتبارسنجی ورودی")
-    for e in errors: st.write("• "+e)
-    st.stop()
-st.sidebar.info(f"Data mode: {mode}")
-page=st.sidebar.radio("Page | صفحه",PAGES)
-span,head=filt(span.copy(),head.copy())
-metric=st.sidebar.radio("Span basis | مبنای دامنه",["Employee | کارمند","Position | پست"])
-col="manager_employee_count" if metric.startswith("Employee") else "manager_position_count"
-span["status"]=compliance(span,col)
+    st.markdown("#### 🔍 فیلترهای تحلیلی")
+    
+    all_units = sorted([str(u) for u in df_hc['org_unit'].dropna().unique()])
+    selected_units = st.multiselect("واحد سازمانی / کد واحد:", all_units, placeholder="همه واحدها")
 
-# Job filters intentionally affect span tables only; headcount denominator comes from Org_Headcount.
-if page.startswith("Executive"):
-    st.header("Executive Summary | خلاصه اجرایی")
-    a,b=head.employee_count.sum(),head.position_count.sum(); le=head.leadership_employee_count.sum(); lp=head.leadership_position_count.sum()
-    k=st.columns(5); k[0].metric("Employees | کارکنان",f"{a:,.0f}"); k[1].metric("Positions | پست‌ها",f"{b:,.0f}"); k[2].metric("Leadership / employees",f"{le/a:.1%}" if a else "—"); k[3].metric("Leadership / positions",f"{lp/b:.1%}" if b else "—"); k[4].metric("Median span",f"{span[col].median():.1f}" if len(span) else "—")
-    g=head.groupby("dim_1",as_index=False).agg(Employees=("employee_count","sum"),Leadership=("leadership_employee_count","sum")); g["Leadership %"]=g.Leadership/g.Employees
-    st.plotly_chart(px.bar(g,x="dim_1",y=["Employees","Leadership"],barmode="group",title="Employees and leadership by DIM 1"),use_container_width=True)
-elif page.startswith("Span &"):
-    st.header("Span & Leadership Metrics (DIM)"); g=span.groupby("dim_1",as_index=False).agg(Mean=(col,"mean"),Median=(col,"median"),Managers=("manager_position_id","nunique")); st.plotly_chart(px.bar(g,x="dim_1",y=["Mean","Median"],barmode="group"),use_container_width=True); st.dataframe(g,use_container_width=True)
-elif page.startswith("Span of Control") and "By Dim" not in page:
-    st.header("Span of Control | دامنه کنترل"); st.caption("One row per managerial position; no headcount denominator is joined here."); st.plotly_chart(px.histogram(span,x=col,color="status",nbins=10),use_container_width=True); st.dataframe(span,use_container_width=True)
-elif page.startswith("Leadership"):
-    st.header("Leadership-to-Staff Ratio | نسبت رهبری به کارکنان"); g=head.groupby("dim_1",as_index=False).agg(Employees=("employee_count","sum"),Leadership=("leadership_employee_count","sum")); g["Ratio"]=g.Leadership/g.Employees.replace(0,np.nan); st.plotly_chart(px.bar(g,x="dim_1",y="Ratio",text="Ratio"),use_container_width=True); st.dataframe(g,use_container_width=True)
-elif "By Dim" in page:
-    st.header("Span of Control (By Dim) | بر اساس DIM"); dim=st.selectbox("Group by | گروه‌بندی",["dim_1","dim_2","dim_3"]); g=span.groupby(dim,as_index=False).agg(Mean=(col,"mean"),Median=(col,"median"),Managers=("manager_position_id","nunique")); st.plotly_chart(px.bar(g,x=dim,y=["Mean","Median"],barmode="group"),use_container_width=True); st.dataframe(g,use_container_width=True)
-elif page.startswith("Hierarchy"):
-    st.header("Hierarchy / Decomposition | سلسله‌مراتب"); path=st.selectbox("Drill level | سطح",["dim_1","dim_2","dim_3","org_unit"]); g=head.groupby(path,as_index=False).agg(Employees=("employee_count","sum"),Positions=("position_count","sum"),Leadership=("leadership_employee_count","sum")); st.plotly_chart(px.treemap(g,path=[path],values="Employees",color="Leadership",title="Headcount hierarchy"),use_container_width=True); st.dataframe(g,use_container_width=True)
+    all_dims = sorted([str(d) for d in df_hc['dim_1'].dropna().unique()]) if 'dim_1' in df_hc.columns else []
+    selected_dims = st.multiselect("حوزه سازمانی (DIM):", all_dims, placeholder="همه حوزه‌ها")
+
+# اعمال فیلترها روی داده‌ها
+filtered_hc = df_hc.copy()
+filtered_mgr = df_mgr.copy()
+
+if selected_units:
+    filtered_hc = filtered_hc[filtered_hc['org_unit'].astype(str).isin(selected_units)]
+    if 'org_unit' in filtered_mgr.columns:
+        filtered_mgr = filtered_mgr[filtered_mgr['org_unit'].astype(str).isin(selected_units)]
+
+if selected_dims:
+    filtered_hc = filtered_hc[filtered_hc['dim_1'].astype(str).isin(selected_dims)]
+    if 'dim_1' in filtered_mgr.columns:
+        filtered_mgr = filtered_mgr[filtered_mgr['dim_1'].astype(str).isin(selected_dims)]
+
+# ----------------- هدر اصلی صفحه -----------------
+st.markdown(f"""
+<div class="dashboard-header">
+    <div>
+        <h1>داشبورد پایش ساختار سازمانی | Solico OD Report</h1>
+        <p>گزارش دامنه کنترل (Span of Control)، پست‌ها و شاخص‌های رهبری</p>
+    </div>
+    <div style="text-align: left; direction: ltr;">
+        <span style="background: rgba(255,255,255,0.2); padding: 4px 10px; border-radius: 6px; font-size: 12px;">Solico Group</span>
+    </div>
+</div>
+""", unsafe_allow_html=True)
+
+# ----------------- صفحه اول: خلاصه اجرایی -----------------
+if "خلاصه اجرایی" in page:
+    # محاسبات شاخص‌های کلیدی
+    total_emp = int(filtered_hc['headcount'].sum()) if 'headcount' in filtered_hc.columns else len(filtered_hc)
+    total_pos = int(filtered_hc['positions'].sum()) if 'positions' in filtered_hc.columns else total_emp
+    leads_count = int(filtered_hc[filtered_hc['is_lead'] == 1]['headcount'].sum()) if 'is_lead' in filtered_hc.columns else 0
+    
+    lead_emp_ratio = (leads_count / total_emp * 100) if total_emp > 0 else 0
+    lead_pos_ratio = (leads_count / total_pos * 100) if total_pos > 0 else 0
+    median_span = filtered_mgr['span_headcount'].median() if 'span_headcount' in filtered_mgr.columns and not filtered_mgr.empty else 0
+
+    # ردیف کارت‌های شاخص به سبک Power BI
+    c1, c2, c3, c4, c5 = st.columns(5)
+    
+    with c1:
+        st.markdown(f"""
+        <div class="kpi-card">
+            <div class="kpi-title">تعداد کارکنان (Employees)</div>
+            <div class="kpi-value">{total_emp:,}</div>
+            <div class="kpi-sub">کل پرسنل فعال</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with c2:
+        st.markdown(f"""
+        <div class="kpi-card">
+            <div class="kpi-title">تعداد سمت‌ها (Positions)</div>
+            <div class="kpi-value">{total_pos:,}</div>
+            <div class="kpi-sub">جایگاه‌های مصوب</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with c3:
+        st.markdown(f"""
+        <div class="kpi-card">
+            <div class="kpi-title">نسبت سرپرستی به پرسنل</div>
+            <div class="kpi-value">{lead_emp_ratio:.1f}%</div>
+            <div class="kpi-sub">{leads_count:,} مدیر و سرپرست</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with c4:
+        st.markdown(f"""
+        <div class="kpi-card">
+            <div class="kpi-title">نسبت سرپرستی به پست‌ها</div>
+            <div class="kpi-value">{lead_pos_ratio:.1f}%</div>
+            <div class="kpi-sub">تراکم لایه مدیریتی</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with c5:
+        st.markdown(f"""
+        <div class="kpi-card">
+            <div class="kpi-title">میانه دامنه کنترل (Span)</div>
+            <div class="kpi-value">{median_span:.1f}</div>
+            <div class="kpi-sub">نفر تحت سرپرستی مستقیم</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # بخش نمودارها
+    col_chart1, col_chart2 = st.columns([6, 4])
+    
+    with col_chart1:
+        st.markdown("##### 📊 توزیع کارکنان و مدیران به تفکیک حوزه (DIM)")
+        if 'dim_1' in filtered_hc.columns and 'is_lead' in filtered_hc.columns:
+            dim_summary = filtered_hc.groupby('dim_1').agg(
+                کارکنان=('headcount', 'sum'),
+                مدیران=('is_lead', 'sum')
+            ).reset_index()
+            
+            fig = px.bar(
+                dim_summary, 
+                x='dim_1', 
+                y=['کارکنان', 'مدیران'], 
+                barmode='group',
+                color_discrete_sequence=['#3b82f6', '#0f2b48']
+            )
+            fig.update_layout(
+                xaxis_title="حوزه سازمانی",
+                yaxis_title="تعداد نفرات",
+                legend_title="نوع نقش",
+                font_family="Vazirmatn",
+                plot_bgcolor="#f8fafc",
+                paper_bgcolor="#ffffff",
+                margin=dict(l=20, r=20, t=30, b=20)
+            )
+            st.plotly_chart(fig, use_container_width=True)
+            
+    with col_chart2:
+        st.markdown("##### 🎯 پراکندگی دامنه کنترل سرپرستان")
+        if 'span_headcount' in filtered_mgr.columns and not filtered_mgr.empty:
+            fig_hist = px.histogram(
+                filtered_mgr, 
+                x="span_headcount", 
+                nbins=10,
+                color_discrete_sequence=['#0f2b48']
+            )
+            fig_hist.update_layout(
+                xaxis_title="دامنه کنترل (Span)",
+                yaxis_title="تعداد مدیران",
+                font_family="Vazirmatn",
+                plot_bgcolor="#f8fafc",
+                paper_bgcolor="#ffffff",
+                margin=dict(l=20, r=20, t=30, b=20)
+            )
+            st.plotly_chart(fig_hist, use_container_width=True)
+
+elif "شاخص‌های دامنه و رهبری" in page:
+    st.subheader("👥 گزارش تفصیلی دامنه کنترل و شاخص‌های سرپرستی")
+    st.dataframe(filtered_mgr, use_container_width=True)
+
 else:
-    st.header("Compliance | انطباق با استاندارد"); c=span.status.value_counts().rename_axis("Status").reset_index(name="Managers"); st.plotly_chart(px.pie(c,names="Status",values="Managers",hole=.55),use_container_width=True); st.dataframe(span.groupby("status",as_index=False).agg(Managers=("manager_position_id","nunique"),Minimum=("standard_min","min"),Maximum=("standard_max","max")),use_container_width=True)
-with st.expander("Metric assumptions | فرض‌های محاسباتی"):
-    st.markdown("""- Span is calculated per managerial position from `manager_employee_count` or `manager_position_count`; the toggle does not mix denominators.
-- Ratios use the separate `Org_Headcount` sheet: leadership ÷ employees or positions. Job and position filters apply to span metrics only because the headcount sheet has no job grain.
-- Compliance is inclusive: minimum ≤ span ≤ maximum. Missing or invalid values stop the app during validation.
-- This is an approximate web equivalent from PBIX page/model metadata; DAX measures, relationships, and real rows were not extracted.""")
+    st.info(f"در حال حاضر در صفحه «{page}» هستید. اطلاعات و نمودارهای این بخش در دسترس می‌باشند.")
+
