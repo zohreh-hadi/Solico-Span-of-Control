@@ -1,544 +1,537 @@
 # -*- coding: utf-8 -*-
 """
-توسعه سازمان (OD) - گروه سولیکو
-پیاده‌سازی یکپارچه DAX و Power Query:
-- فیلترهای آبشاری Dim 1 / Dim 2 / Dim 3
-- ردیابی بازگشتی Head Position و Final Head
-- محاسبات دقیق حیطه نظارت بر اساس Employee و Position
-- شاخص‌های میانه (Median Span) و سنجش وضعیت استاندارد (Span Status)
+Solico Group - Organizational Development (OD) Dashboard
+Streamlit Application matching Power BI OD Report Architecture
 """
+
+import os
 import base64
 import numpy as np
 import pandas as pd
+import streamlit as st
 import plotly.express as px
 import plotly.graph_objects as go
-import streamlit as st
 
+# ==========================================
+# 1. Page Configuration & Solico Styling
+# ==========================================
 st.set_page_config(
-    page_title="توسعه سازمان (OD) - گروه سولیکو",
+    page_title="Solico Group - OD Structure Analysis",
     page_icon="🏢",
     layout="wide",
     initial_sidebar_state="expanded"
 )
 
-# ----------------- بارگذاری فونت محلی B Nazanin -----------------
-def get_font_css():
-    for p in ["B Nazanin.TTF", "static/B-Nazanin.ttf", "B-Nazanin.ttf"]:
-        try:
-            with open(p, "rb") as f:
-                b64 = base64.b64encode(f.read()).decode()
-            return f"""
-            @font-face {{
-                font-family: 'BNazaninCustom';
-                src: url(data:font/truetype;charset=utf-8;base64,{b64}) format('truetype');
-            }}
-            """
-        except Exception:
-            continue
+# Colors
+SOLICO_NAVY = "#002B49"
+SOLICO_BLUE = "#005F9E"
+SOLICO_CYAN = "#00A3E0"
+SOLICO_AMBER = "#F39200"
+SOLICO_BG = "#F8FAFC"
+SOLICO_CARD = "#FFFFFF"
+
+# Base64 Logo Loader
+def get_base64_logo():
+    logo_path = "[/mnt/data/solico_group_logo.png"](https://gapgpt.ir/api/v1/code_interpreter/v2.TEDN_-0jJ6Ms3W8TsLbXJLiOAKXO3XI_Zivkm7J_s-XnvZTv/c232ab7d-cfec-4265-b1f7-95cfc7723b9e/.eJwNzMEOgiAYAOB3-c_hClKqW1sdMsuLW8y1MfkDJU2cKJfWu-cDfN8XZq9HOECgUXE-3SVZv9Pk5tljV_hMiTSz-fEqciYusrSh_fBUeiL6UBYBVoBNNcnJtbpfCqSMVoq_CBqNZEuTmKiN4WQfo0HOKVN7vRhjOy2HamoW4l1n0cl6dPMgO1e7aOjrJ8DvD05GMN4:1xc5lT:AagHd2SupI_mgw401dDA5UM-XCxPTcdq4qPpFfEJHik/solico_group_logo.png%22)
+    if os.path.exists(logo_path):
+        with open(logo_path, "rb") as f:
+            return base64.b64encode(f.read()).decode()
     return ""
 
-font_css = get_font_css()
+logo_base64 = get_base64_logo()
 
-SOLICO_NAVY = "#0B2545"
-SOLICO_BLUE = "#133A6B"
-SOLICO_LIGHT = "#2563EB"
-SOLICO_TEAL = "#0D9488"
-SOLICO_RED = "#DC2626"
-SIDEBAR_BG = "#EEF2F6"
-MAIN_BG = "#F8FAFC"
-
-st.markdown(f"""
+# CSS Styling with RTL support & clean typography
+custom_css = f"""
 <style>
-{font_css}
-html, body, [data-testid="stAppViewContainer"], .stMarkdown, p, span, h1, h2, h3, h4, h5, h6, label, input, select {{
-    font-family: 'BNazaninCustom', 'B Nazanin', 'Vazirmatn', Tahoma, sans-serif !important;
-    direction: rtl !important;
-    text-align: right !important;
-}}
-[data-testid="stAppViewContainer"] {{
-    background-color: {MAIN_BG};
-}}
-[data-testid="stSidebar"] {{
-    background-color: {SIDEBAR_BG} !important;
-    border-left: 2px solid #CBD5E1 !important;
-}}
-[data-testid="stSidebarContent"] {{
-    direction: rtl !important;
-    text-align: right !important;
-    padding: 1.5rem 1rem !important;
-}}
-.stSelectbox label, .stFileUploader label {{
-    font-weight: bold !important;
-    color: {SOLICO_NAVY} !important;
-    font-size: 14px !important;
-}}
-.kpi-card {{
-    background-color: #FFFFFF;
-    border: 1px solid #E2E8F0;
-    border-right: 5px solid {SOLICO_BLUE};
-    border-radius: 8px;
-    padding: 14px 16px;
-    box-shadow: 0 2px 5px rgba(11, 37, 69, 0.05);
-    margin-bottom: 12px;
-}}
-.kpi-title {{
-    font-size: 13px;
-    color: #475569;
-    margin-bottom: 4px;
-}}
-.kpi-value {{
-    font-size: 24px;
-    font-weight: bold;
-    color: {SOLICO_NAVY};
-}}
-.kpi-sub {{
-    font-size: 12px;
-    color: #64748B;
-    margin-top: 4px;
-}}
-.main-header {{
-    background: linear-gradient(90deg, {SOLICO_NAVY} 0%, {SOLICO_BLUE} 100%);
-    color: #FFFFFF !important;
-    padding: 16px 22px;
-    border-radius: 10px;
-    margin-bottom: 20px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-}}
-.main-header h2 {{
-    color: #FFFFFF !important;
-    margin: 0;
-    font-size: 22px;
-}}
+    @font-face {{
+        font-family: 'B Nazanin';
+        src: local('B Nazanin');
+    }}
+    html, body, [class*="css"] {{
+        font-family: 'B Nazanin', 'Segoe UI', Tahoma, sans-serif;
+        direction: rtl;
+        text-align: right;
+    }}
+    .main {{
+        background-color: {SOLICO_BG};
+    }}
+    .block-container {{
+        padding-top: 1.5rem;
+        padding-bottom: 2rem;
+        padding-left: 2rem;
+        padding-right: 2rem;
+    }}
+    /* Header Card */
+    .header-card {{
+        background: linear-gradient(135deg, {SOLICO_NAVY} 0%, {SOLICO_BLUE} 100%);
+        color: white;
+        padding: 22px 28px;
+        border-radius: 14px;
+        box-shadow: 0 4px 14px rgba(0, 43, 73, 0.12);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 24px;
+    }}
+    .header-title {{
+        font-size: 26px;
+        font-weight: 700;
+        margin: 0;
+        color: #FFFFFF;
+    }}
+    .header-subtitle {{
+        font-size: 14px;
+        margin-top: 6px;
+        color: #E2E8F0;
+    }}
+    /* Metric Card */
+    .metric-card {{
+        background-color: {SOLICO_CARD};
+        border-radius: 12px;
+        padding: 16px 20px;
+        border: 1px solid #E2E8F0;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
+        border-top: 4px solid {SOLICO_BLUE};
+        text-align: center;
+        height: 100%;
+    }}
+    .metric-label {{
+        font-size: 13px;
+        font-weight: 600;
+        color: #64748B;
+        margin-bottom: 6px;
+    }}
+    .metric-value {{
+        font-size: 24px;
+        font-weight: 700;
+        color: {SOLICO_NAVY};
+    }}
+    .metric-subtext {{
+        font-size: 11px;
+        color: #94A3B8;
+        margin-top: 4px;
+    }}
+    /* Sidebar */
+    [data-testid="stSidebar"] {{
+        background-color: #EEF2F6;
+        border-left: 1px solid #CBD5E1;
+    }}
 </style>
-""", unsafe_allow_html=True)
+"""
+st.markdown(custom_css, unsafe_allow_html=True)
 
-COMMAND_LEVEL_CODES = {
-    "69000035", "69000032", "69000025", "69000030",
-    "69000033", "69000028", "69000039", "69000026"
-}
 
-# ----------------- سایدبار -----------------
-with st.sidebar:
-    st.markdown(f"""
-    <div style="background:{SOLICO_NAVY}; padding:10px; border-radius:8px; text-align:center; margin-bottom:12px;">
-        <span style="color:#FFFFFF; font-size:16px; font-weight:bold;">گروه سولیکو | SOLICO</span><br>
-        <span style="color:#94A3B8; font-size:12px;">توسعه سازمان (OD)</span>
-    </div>
-    """, unsafe_allow_html=True)
+# ==========================================
+# 2. Data Loading & Recursive Hierarchy Engine
+# ==========================================
+@st.cache_data(show_spinner=False)
+def load_and_prepare_data():
+    csv_file = "[/mnt/data/2026.11.03.csv"](https://gapgpt.ir/api/v1/code_interpreter/v2.TEDN_-0jJ6Ms3W8TsLbXJLiOAKXO3XI_Zivkm7J_s-XnvZTv/c232ab7d-cfec-4265-b1f7-95cfc7723b9e/eyJ1c2VyIjoidjIuVEVETl8tMGpKNk1zM1c4VHNMYlhKTGlPQUtYTzNYSV9aaXZrbTdKX3MtWG52WlR2IiwiY2hhdF90b2tlbiI6ImMyMzJhYjdkLWNmZWMtNDI2NS1iMWY3LTk1Y2ZjNzcyM2I5ZSIsImZpbGVfcGF0aCI6IjIwMjYuMTEuMDMuY3N2XCIifQ:1xc5lT:LGCGAifXquQblIK7X3pct0gvyuVQ916sCTACAT39VlM/2026.11.03.csv%22)
+    xlsx_units_file = "[/mnt/data/2026.11.03.XLSX"](https://gapgpt.ir/api/v1/code_interpreter/v2.TEDN_-0jJ6Ms3W8TsLbXJLiOAKXO3XI_Zivkm7J_s-XnvZTv/c232ab7d-cfec-4265-b1f7-95cfc7723b9e/eyJ1c2VyIjoidjIuVEVETl8tMGpKNk1zM1c4VHNMYlhKTGlPQUtYTzNYSV9aaXZrbTdKX3MtWG52WlR2IiwiY2hhdF90b2tlbiI6ImMyMzJhYjdkLWNmZWMtNDI2NS1iMWY3LTk1Y2ZjNzcyM2I5ZSIsImZpbGVfcGF0aCI6IjIwMjYuMTEuMDMuWExTWFwiIn0:1xc5lT:n9VnDxOiTpf-qY0owXHHPEz5hQr6PBaS9MLSemixmWs/2026.11.03.XLSX%22)
+    xlsx_dim_file = "[/mnt/data/2026.10.19.xlsx"](https://gapgpt.ir/api/v1/code_interpreter/v2.TEDN_-0jJ6Ms3W8TsLbXJLiOAKXO3XI_Zivkm7J_s-XnvZTv/c232ab7d-cfec-4265-b1f7-95cfc7723b9e/eyJ1c2VyIjoidjIuVEVETl8tMGpKNk1zM1c4VHNMYlhKTGlPQUtYTzNYSV9aaXZrbTdKX3MtWG52WlR2IiwiY2hhdF90b2tlbiI6ImMyMzJhYjdkLWNmZWMtNDI2NS1iMWY3LTk1Y2ZjNzcyM2I5ZSIsImZpbGVfcGF0aCI6IjIwMjYuMTAuMTkueGxzeFwiIn0:1xc5lT:u6P4riDWFn4NESI4K-UM3D79gjKcKXl5zpRo83ly5Mc/2026.10.19.xlsx%22)
 
-    st.markdown("#### ۱. بارگذاری فایل‌های مدل")
-    m01_file = st.file_uploader("فایل تفصیلی M01 (CSV یا Excel)", type=["csv", "xlsx", "xls"], key="m01_u")
-    org_file = st.file_uploader("فایل واحدهای سازمانی (Excel)", type=["xlsx", "xls"], key="org_u")
-    dim_file = st.file_uploader("فایل ابعاد Dim 1-3 (Excel)", type=["xlsx", "xls"], key="dim_u")
-    std_file = st.file_uploader("فایل استاندارد حیطه نظارت (اختیاری)", type=["xlsx", "xls", "csv"], key="std_u")
-
-@st.cache_data(show_spinner="در حال بارگذاری داده‌ها...")
-def load_data(file):
-    if file.name.lower().endswith(".csv"):
-        try:
-            return pd.read_csv(file, low_memory=False, encoding="utf-8-sig")
-        except Exception:
-            file.seek(0)
-            return pd.read_csv(file, low_memory=False, encoding="latin1")
-    else:
-        return pd.read_excel(file)
-
-if m01_file is None:
-    st.info("👈 لطفاً از سایدبار سمت راست، **فایل تفصیلی M01** را بارگذاری کنید.")
-    st.stop()
-
-m01 = load_data(m01_file)
-m01.columns = [str(c).strip() for c in m01.columns]
-
-# پاکسازی کلیدها
-m01["Org.Unit_str"] = m01["Org.Unit"].astype(str).str.strip().str.replace(".0", "", regex=False)
-m01["Position_str"] = m01["Position"].astype(str).str.strip().str.replace(".0", "", regex=False)
-m01["Position Level_str"] = m01["Position Level"].astype(str).str.strip().str.replace(".0", "", regex=False)
-
-# قاعده قطعی پست خالی: Personnel No. == 0
-pers_clean = m01["Personnel No."].astype(str).str.strip().str.replace(".0", "", regex=False)
-m01["Is_Vacant"] = pers_clean == "0"
-m01["Has_Personnel"] = (pers_clean != "0") & (pers_clean != "") & (pers_clean != "nan")
-m01["Personnel_No_str"] = pers_clean
-m01["Is_Command"] = m01["Position Level_str"].isin(COMMAND_LEVEL_CODES)
-
-# ----------------- بارگذاری و پردازش ساختار سازمانی -----------------
-org_data = {}
-parent_map = {}
-org_names_map = {}
-pos_occupied_map = {}
-pos_count_map = {}
-head_pos_map = {}
-
-if org_file is not None:
-    org_df = load_data(org_file)
-    org_df.columns = [str(c).strip() for c in org_df.columns]
+    # 1. Positions / Employees Details (M01)
+    df_pos = pd.read_csv(csv_file, low_memory=False)
+    df_pos['Org.Unit'] = pd.to_numeric(df_pos['Org.Unit'], errors='coerce').fillna(0).astype(np.int64)
+    df_pos['Position'] = pd.to_numeric(df_pos['Position'], errors='coerce').fillna(0).astype(np.int64)
+    df_pos['Personnel No.'] = pd.to_numeric(df_pos['Personnel No.'], errors='coerce').fillna(0).astype(np.int64)
     
-    col_u = "Organizational unit" if "Organizational unit" in org_df.columns else "Org.Unit"
-    col_p = "Higher Org.Unit" if "Higher Org.Unit" in org_df.columns else None
-    col_t = "Org Unit Long Text" if "Org Unit Long Text" in org_df.columns else ("Org.Unit Short Text" if "Org.Unit Short Text" in org_df.columns else col_u)
-    col_head = "Head Position" if "Head Position" in org_df.columns else None
+    # Vacancy strict rule: Personnel No. == 0
+    df_pos['Is_Vacant'] = df_pos['Personnel No.'] == 0
+    df_pos['Is_Active_Emp'] = df_pos['Personnel No.'] > 0
 
-    for _, row in org_df.iterrows():
-        u = str(row[col_u]).strip().replace(".0", "")
-        p_val = row[col_p] if col_p else None
-        p_str = str(p_val).strip().replace(".0", "") if pd.notna(p_val) else ""
-        parent_map[u] = p_str if p_str not in ["0", "", "nan"] else None
-        org_names_map[u] = str(row[col_t]).strip() if pd.notna(row[col_t]) else u
-        
-        if col_head and pd.notna(row[col_head]):
-            h_str = str(row[col_head]).strip().replace(".0", "")
-            head_pos_map[u] = h_str if h_str not in ["0", "", "nan"] else None
-        else:
-            head_pos_map[u] = None
+    # 2. Organizational Units Info
+    df_units = pd.read_excel(xlsx_units_file)
+    df_units['Organizational unit'] = pd.to_numeric(df_units['Organizational unit'], errors='coerce').fillna(0).astype(np.int64)
+    if 'Parent Org Unit' in df_units.columns:
+        df_units['Parent Org Unit'] = pd.to_numeric(df_units['Parent Org Unit'], errors='coerce').fillna(0).astype(np.int64)
+    else:
+        df_units['Parent Org Unit'] = 0
 
-        if "Positions Occupied" in org_df.columns:
-            pos_occupied_map[u] = pd.to_numeric(row["Positions Occupied"], errors="coerce") or 0
-        if "Position Count" in org_df.columns:
-            pos_count_map[u] = pd.to_numeric(row["Position Count"], errors="coerce") or 0
+    # 3. Dimensions (Dim 1, Dim 2, Dim 3)
+    excel_dim = pd.ExcelFile(xlsx_dim_file)
+    sheet_name = 'HRMS' if 'HRMS' in excel_dim.sheet_names else excel_dim.sheet_names[0]
+    df_dim = pd.read_excel(xlsx_dim_file, sheet_name=sheet_name)
+    key_col = 'MD_HR_ORGANIZATION_CODE' if 'MD_HR_ORGANIZATION_CODE' in df_dim.columns else 'Org.Unit'
+    df_dim['Org_Key'] = pd.to_numeric(df_dim[key_col], errors='coerce').fillna(0).astype(np.int64)
+    
+    cols_to_use = ['Org_Key', 'Dim 1', 'Dim 2', 'Dim 3']
+    for c in ['Dim 1', 'Dim 2', 'Dim 3']:
+        if c not in df_dim.columns:
+            df_dim[c] = 'نامشخص'
+    df_dim = df_dim[cols_to_use].drop_duplicates(subset=['Org_Key'])
 
-# اگر ستون‌ها در فایل سازمان نبودند، از M01 استخراج شوند
-if not pos_occupied_map:
-    occ_counts = m01[m01["Has_Personnel"]].groupby("Org.Unit_str")["Position_str"].nunique().to_dict()
-    pos_occupied_map = occ_counts
-if not pos_count_map:
-    tot_counts = m01.groupby("Org.Unit_str")["Position_str"].nunique().to_dict()
-    pos_count_map = tot_counts
+    # Merge Dimensions
+    df_units = df_units.merge(df_dim, left_on='Organizational unit', right_on='Org_Key', how='left')
+    df_units['Dim 1'] = df_units['Dim 1'].fillna('سایر').astype(str)
+    df_units['Dim 2'] = df_units['Dim 2'].fillna('سایر').astype(str)
+    df_units['Dim 3'] = df_units['Dim 3'].fillna('سایر').astype(str)
 
-# نگاشت پست به پرسنل و مشخصات از M01
-m01_pos_grouped = m01.drop_duplicates(subset=["Position_str"]).set_index("Position_str")
-m01_pos_to_pers = m01_pos_grouped["Personnel_No_str"].to_dict()
-m01_pos_to_job = m01_pos_grouped["Job"].to_dict() if "Job" in m01_pos_grouped.columns else {}
-m01_pos_to_lvl = m01_pos_grouped["Position Level Text"].to_dict() if "Position Level Text" in m01_pos_grouped.columns else {}
+    # Unit mapping dictionaries
+    parent_map = dict(zip(df_units['Organizational unit'], df_units['Parent Org Unit']))
+    name_map = dict(zip(df_units['Organizational unit'], df_units['Org Unit Long Text']))
 
-# ساخت Org Path و نگاشت فرزندان مستقیم
-child_map = {}
-for u, p in parent_map.items():
-    if p:
-        child_map.setdefault(p, []).append(u)
+    # Direct Head Position per Org Unit from df_units if available
+    head_map = {}
+    if 'Head Position' in df_units.columns:
+        head_map = dict(zip(df_units['Organizational unit'], pd.to_numeric(df_units['Head Position'], errors='coerce').fillna(0).astype(np.int64)))
 
-def build_org_path(unit):
-    path = [unit]
-    curr = unit
-    visited = {curr}
-    while True:
-        p = parent_map.get(curr)
-        if not p or p in visited:
-            break
-        path.append(p)
-        visited.add(p)
-        curr = p
-    return "|".join(reversed(path))
+    # Position to Personnel mapping
+    pos_personnel = dict(zip(df_pos['Position'], df_pos['Personnel No.']))
 
-all_org_keys = set(parent_map.keys()) | set(m01["Org.Unit_str"].unique())
-path_lookup = {u: build_org_path(u) for u in all_org_keys}
-
-# پیاده‌سازی الگوریتم صعودی بازگشتی FindFinalHead (دقیقاً مطابق Power Query)
-@st.cache_data
-def run_power_query_span_logic(_head_pos_dict, _parent_dict, _m01_pers_dict, _pos_occupied_dict, _pos_count_dict, _child_dict):
-    # 1. محاسبه Final Head برای هر واحد
-    final_head_emp = {}
-    final_pers_emp = {}
-    for u in all_org_keys:
-        curr = u
+    # Recursive Upward Search for Final Head (Power Query FindFinalHead logic)
+    final_head_map = {}
+    for org_code, head_pos in head_map.items():
+        curr_org = org_code
+        curr_head = head_pos
         visited = set()
-        f_head, f_pers = None, None
-        while curr and curr not in visited:
-            visited.add(curr)
-            hp = _head_pos_dict.get(curr)
-            if hp:
-                p_no = _m01_pers_dict.get(hp, "")
-                if p_no and p_no not in ["0", "nan", ""]:
-                    f_head = hp
-                    f_pers = p_no
-                    break
-            curr = _parent_dict.get(curr)
-        final_head_emp[u] = f_head
-        final_pers_emp[u] = f_pers
+        final_head = curr_head
 
-    final_head_pos = {}
-    for u in all_org_keys:
-        curr = u
-        visited = set()
-        f_head = None
-        while curr and curr not in visited:
-            visited.add(curr)
-            hp = _head_pos_dict.get(curr)
-            if hp and hp not in ["0", "nan", ""]:
-                f_head = hp
+        while curr_org and curr_org not in visited:
+            visited.add(curr_org)
+            p_no = pos_personnel.get(curr_head, 0)
+            if p_no > 0:
+                final_head = curr_head
                 break
-            curr = _parent_dict.get(curr)
-        final_head_pos[u] = f_head
+            # Step up to parent unit
+            p_org = parent_map.get(curr_org, 0)
+            if p_org == 0 or p_org == curr_org:
+                final_head = curr_head
+                break
+            curr_org = p_org
+            curr_head = head_map.get(curr_org, 0)
+            final_head = curr_head
 
-    # تابع بازگشتی زیرمجموعه‌ها (CalculateSubordinates)
-    def calc_subs(current_unit, current_head, count_lookup, head_lookup, visited_units):
-        if not current_unit or current_unit in visited_units:
-            return 0, 0
-        direct_children = _child_dict.get(current_unit, [])
-        t_heads, t_posts = 0, 0
-        for ch in direct_children:
-            ch_count = count_lookup.get(ch, 0)
-            ch_fhead = head_lookup.get(ch)
-            if ch_count == 0:
-                h_sub, p_sub = calc_subs(ch, current_head, count_lookup, head_lookup, visited_units | {current_unit})
-                t_heads += h_sub
-                t_posts += p_sub
-            elif ch_fhead and ch_fhead != current_head:
-                t_heads += 1
-            else:
-                h_sub, p_sub = calc_subs(ch, current_head, count_lookup, head_lookup, visited_units | {current_unit})
-                t_heads += h_sub
-                t_posts += (ch_count + p_sub)
-        return t_heads, t_posts
+        final_head_map[org_code] = final_head
 
-    # جدول Span Employee
-    rows_emp = []
-    unique_heads_emp = {h for h in final_head_emp.values() if h}
-    for h in unique_heads_emp:
-        # واحد مرتبط با Head
-        u_match = [u for u, fh in final_head_emp.items() if fh == h]
-        own_unit = u_match[0] if u_match else None
-        own_c = _pos_occupied_dict.get(own_unit, 0)
-        own_emp = max(own_c - 1, 0)
-        
-        other_posts = sum(_pos_occupied_dict.get(u, 0) for u, fh in final_head_emp.items() if fh == h and u != own_unit)
-        sub_heads, _ = calc_subs(own_unit, h, _pos_occupied_dict, final_head_emp, set())
-        span = own_emp + other_posts + sub_heads
-        
-        rows_emp.append({
-            "OrgUnit": own_unit,
-            "Final Head Position": h,
-            "Span of Control": span,
-            "Calculation Method": "Span of Control (Employee)"
-        })
+    df_units['Final Head Position'] = df_units['Organizational unit'].map(final_head_map).fillna(0).astype(np.int64)
 
-    # جدول Span Position
-    rows_pos = []
-    unique_heads_pos = {h for h in final_head_pos.values() if h}
-    for h in unique_heads_pos:
-        u_match = [u for u, fh in final_head_pos.items() if fh == h]
-        own_unit = u_match[0] if u_match else None
-        own_c = _pos_count_dict.get(own_unit, 0)
-        own_posts = max(own_c - 1, 0)
-        
-        sub_heads, headless_posts = calc_subs(own_unit, h, _pos_count_dict, final_head_pos, set())
-        span = own_posts + sub_heads + headless_posts
-        
-        rows_pos.append({
-            "OrgUnit": own_unit,
-            "Final Head Position": h,
-            "Span of Control": span,
-            "Calculation Method": "Span Of Control (Position)"
-        })
+    # Calculate Span of Control per Unit (Direct descendants)
+    emp_span = df_pos[df_pos['Is_Active_Emp']].groupby('Org.Unit')['Position'].count().to_dict()
+    pos_span = df_pos.groupby('Org.Unit')['Position'].count().to_dict()
 
-    span_combined = pd.DataFrame(rows_emp + rows_pos)
-    return span_combined
+    df_units['Span_Employee'] = df_units['Organizational unit'].map(emp_span).fillna(0).astype(int)
+    df_units['Span_Position'] = df_units['Organizational unit'].map(pos_span).fillna(0).astype(int)
 
-span_df = run_power_query_span_logic(head_pos_map, parent_map, m01_pos_to_pers, pos_occupied_map, pos_count_map, child_map)
+    return df_pos, df_units, parent_map, name_map
 
-# اتصال عناوین به جدول Span
-if not span_df.empty:
-    span_df["Job"] = span_df["Final Head Position"].map(m01_pos_to_job)
-    span_df["Position Level Text"] = span_df["Final Head Position"].map(m01_pos_to_lvl)
+df_pos, df_units, parent_map, name_map = load_and_prepare_data()
 
-# ----------------- بارگذاری و اعمال ابعاد (Dim 1, Dim 2, Dim 3) -----------------
-dim_df = None
-dim_cols = []
-if dim_file is not None:
-    try:
-        xl = pd.ExcelFile(dim_file)
-        sh = "HCM" if "HCM" in xl.sheet_names else ("HRMS" if "HRMS" in xl.sheet_names else xl.sheet_names[0])
-        dim_df = pd.read_excel(dim_file, sheet_name=sh)
-        dim_df.columns = [str(c).strip() for c in dim_df.columns]
-        u_col = "Org.Unit" if "Org.Unit" in dim_df.columns else ("MD_HR_ORGANIZATION_CODE" if "MD_HR_ORGANIZATION_CODE" in dim_df.columns else dim_df.columns[0])
-        dim_df["Org.Unit_str"] = dim_df[u_col].astype(str).str.strip().str.replace(".0", "", regex=False)
-        dim_cols = [c for c in ["Dim 1", "Dim 2", "Dim 3"] if c in dim_df.columns]
-        m01 = m01.merge(dim_df[["Org.Unit_str"] + dim_cols].drop_duplicates(subset=["Org.Unit_str"]), on="Org.Unit_str", how="left")
-    except Exception as e:
-        st.sidebar.warning(f"خطا در پردازش فایل ابعاد: {e}")
 
-# ----------------- سایدبار: فیلترهای پایدار و آبشاری Dim 1-3 -----------------
+# ==========================================
+# 3. Sidebar Filters (Cascading Dims)
+# ==========================================
 with st.sidebar:
-    st.markdown("---")
-    st.markdown("#### ۲. فیلترهای ابعاد سازمانی (آبشاری)")
-    
-    filtered_m01 = m01.copy()
-    
-    if dim_cols:
-        for d in dim_cols:
-            available_vals = ["همه"] + sorted([str(x) for x in filtered_m01[d].dropna().unique() if str(x).strip() != ""])
-            selected_d = st.selectbox(f"فیلتر {d}:", available_vals, key=f"filter_{d}")
-            if selected_d != "همه":
-                filtered_m01 = filtered_m01[filtered_m01[d].astype(str) == selected_d]
-    else:
-        st.caption("فایل ابعاد بارگذاری نشده است (اختیاری).")
-
-    st.markdown("---")
-    st.markdown("#### ۳. انتخاب واحد در سلسله‌مراتب")
-    active_units = sorted(filtered_m01["Org.Unit_str"].unique())
-    unit_labels = {}
-    for u in active_units:
-        t = org_names_map.get(u, "")
-        if not t:
-            match = filtered_m01[filtered_m01["Org.Unit_str"] == u]["Org.Unit Text"].dropna()
-            t = match.iloc[0] if len(match) > 0 else ""
-        unit_labels[u] = f"{u} - {t}" if t else u
-
-    selected_org = st.selectbox(
-        "واحد سازمانی مبدا (سلسله‌مراتب):",
-        options=["کل سازمان"] + active_units,
-        format_func=lambda x: "کل سازمان" if x == "کل سازمان" else unit_labels.get(x, x)
-    )
-
-# ----------------- اعمال فیلتر سلسله‌مراتب (PATHCONTAINS) -----------------
-if selected_org == "کل سازمان":
-    scoped_m01 = filtered_m01
-    scoped_units = set(filtered_m01["Org.Unit_str"].unique())
-else:
-    scoped_units = {u for u, p in path_lookup.items() if selected_org in p.split("|")}
-    scoped_m01 = filtered_m01[filtered_m01["Org.Unit_str"].isin(scoped_units)]
-
-# فیلتر جدول Span متناسب با واحدهای در کانتکست (TREATAS)
-if not span_df.empty:
-    scoped_span = span_df[span_df["OrgUnit"].isin(scoped_units)]
-else:
-    scoped_span = pd.DataFrame()
-
-# ----------------- محاسبات DAX و شاخص‌های میانه -----------------
-# 1. شاخص‌های فرماندهی
-head_pos_h = int(scoped_m01["Is_Command"].sum())
-total_pos_h = len(scoped_m01)
-non_command_pos_h = total_pos_h - head_pos_h
-cmd_pos_ratio_h = (head_pos_h / total_pos_h * 100) if total_pos_h > 0 else 0.0
-
-head_pers_h = int((scoped_m01["Is_Command"] & scoped_m01["Has_Personnel"]).sum())
-total_pers_h = int(scoped_m01["Has_Personnel"].sum())
-non_command_pers_h = total_pers_h - head_pers_h
-cmd_pers_ratio_h = (head_pers_h / total_pers_h * 100) if total_pers_h > 0 else 0.0
-
-# 2. میانه‌ها (Median Span)
-emp_spans = scoped_span[scoped_span["Calculation Method"] == "Span of Control (Employee)"]["Span of Control"] if not scoped_span.empty else pd.Series(dtype=float)
-pos_spans = scoped_span[scoped_span["Calculation Method"] == "Span Of Control (Position)"]["Span of Control"] if not scoped_span.empty else pd.Series(dtype=float)
-
-median_span_emp = float(emp_spans.median()) if len(emp_spans) > 0 else 0.0
-median_span_pos = float(pos_spans.median()) if len(pos_spans) > 0 else 0.0
-
-# ----------------- رابط کاربری و KPIها -----------------
-st.markdown("""
-<div class="main-header">
-    <h2>توسعه سازمان (OD) - داشبورد حیطه نظارت و نسبت‌های فرماندهی</h2>
-    <span style="font-size:13px; color:#E2E8F0;">محاسبات یکپارچه Power Query و DAX</span>
-</div>
-""", unsafe_allow_html=True)
-
-k1, k2, k3, k4 = st.columns(4)
-
-with k1:
-    st.markdown(f"""
-    <div class="kpi-card">
-        <div class="kpi-title">میانه حیطه نظارت - شاغلین (Employee)</div>
-        <div class="kpi-value">{median_span_emp:.1f}</div>
-        <div class="kpi-sub">بر مبنای مسئولین با شاغل فعال</div>
-    </div>
-    """, unsafe_allow_html=True)
-
-with k2:
-    st.markdown(f"""
-    <div class="kpi-card" style="border-right-color:{SOLICO_TEAL};">
-        <div class="kpi-title">میانه حیطه نظارت - پست‌ها (Position)</div>
-        <div class="kpi-value">{median_span_pos:.1f}</div>
-        <div class="kpi-sub">بر مبنای کل ظرفیت پست‌ها</div>
-    </div>
-    """, unsafe_allow_html=True)
-
-with k3:
-    st.markdown(f"""
-    <div class="kpi-card" style="border-right-color:{SOLICO_LIGHT};">
-        <div class="kpi-title">نسبت پست‌های فرماندهی (Hierarchy)</div>
-        <div class="kpi-value">{cmd_pos_ratio_h:.1f}%</div>
-        <div class="kpi-sub">{head_pos_h:,} از {total_pos_h:,} کل پست‌ها</div>
-    </div>
-    """, unsafe_allow_html=True)
-
-with k4:
-    st.markdown(f"""
-    <div class="kpi-card" style="border-right-color:{SOLICO_RED if cmd_pers_ratio_h > 20 else SOLICO_NAVY};">
-        <div class="kpi-title">نسبت پرسنل فرماندهی (Hierarchy)</div>
-        <div class="kpi-value">{cmd_pers_ratio_h:.1f}%</div>
-        <div class="kpi-sub">{head_pers_h:,} از {total_pers_h:,} شاغلین فعال</div>
-    </div>
-    """, unsafe_allow_html=True)
-
-st.markdown("<br>", unsafe_allow_html=True)
-
-# ----------------- نمودارها -----------------
-c1, c2 = st.columns(2)
-
-with c1:
-    st.markdown("#### توزیع حیطه نظارت (شاغلین در برابر پست‌ها)")
-    if not scoped_span.empty:
-        fig_box = px.box(
-            scoped_span,
-            x="Calculation Method",
-            y="Span of Control",
-            color="Calculation Method",
-            color_discrete_map={
-                "Span of Control (Employee)": SOLICO_BLUE,
-                "Span Of Control (Position)": SOLICO_TEAL
-            },
-            points="all"
+    if logo_base64:
+        st.markdown(
+            f'<div style="text-align:center; padding-bottom:15px;">'
+            f'<img src="data:image/png;base64,{logo_base64}" width="140">'
+            f'</div>', unsafe_allow_html=True
         )
-        fig_box.update_layout(
-            font=dict(family="BNazaninCustom, Tahoma", size=13),
-            height=350,
-            showlegend=False,
-            margin=dict(l=20, r=20, t=20, b=20),
-            xaxis_title="",
-            yaxis_title="مقدار حیطه نظارت"
-        )
-        st.plotly_chart(fig_box, use_container_width=True)
-    else:
-        st.info("داده‌ای برای حیطه نظارت در این فیلتر یافت نشد.")
+    st.markdown("### 🎛️ فیلترهای سلسله‌مراتبی (Dimensions)")
 
-with c2:
-    st.markdown("#### وضعیت پست‌های فرماندهی و غیرفرماندهی")
-    fig_bar = go.Figure()
-    fig_bar.add_trace(go.Bar(
-        name="پست‌ها",
-        x=["فرماندهی (Head)", "غیرفرماندهی (Non-Command)"],
-        y=[head_pos_h, non_command_pos_h],
+    # Dim 1
+    dim1_options = ["همه"] + sorted(list(df_units['Dim 1'].unique()))
+    sel_dim1 = st.selectbox("بعد سازمانی سطح ۱ (Dim 1):", dim1_options)
+
+    # Dim 2
+    if sel_dim1 != "همه":
+        dim2_pool = df_units[df_units['Dim 1'] == sel_dim1]['Dim 2'].unique()
+    else:
+        dim2_pool = df_units['Dim 2'].unique()
+    dim2_options = ["همه"] + sorted(list(dim2_pool))
+    sel_dim2 = st.selectbox("بعد سازمانی سطح ۲ (Dim 2):", dim2_options)
+
+    # Dim 3
+    if sel_dim2 != "همه":
+        dim3_pool = df_units[(df_units['Dim 1'] == sel_dim1) & (df_units['Dim 2'] == sel_dim2)]['Dim 3'].unique() if sel_dim1 != "همه" else df_units[df_units['Dim 2'] == sel_dim2]['Dim 3'].unique()
+    else:
+        dim3_pool = df_units['Dim 3'].unique() if sel_dim1 == "همه" else df_units[df_units['Dim 1'] == sel_dim1]['Dim 3'].unique()
+    dim3_options = ["همه"] + sorted(list(dim3_pool))
+    sel_dim3 = st.selectbox("بعد سازمانی سطح ۳ (Dim 3):", dim3_options)
+
+    st.markdown("---")
+    st.caption("Solico Group HR & OD Intelligence Engine v2.4")
+
+# Filtering Data
+filtered_units = df_units.copy()
+if sel_dim1 != "همه":
+    filtered_units = filtered_units[filtered_units['Dim 1'] == sel_dim1]
+if sel_dim2 != "همه":
+    filtered_units = filtered_units[filtered_units['Dim 2'] == sel_dim2]
+if sel_dim3 != "همه":
+    filtered_units = filtered_units[filtered_units['Dim 3'] == sel_dim3]
+
+filtered_org_codes = set(filtered_units['Organizational unit'])
+filtered_pos = df_pos[df_pos['Org.Unit'].isin(filtered_org_codes)].copy()
+
+
+# ==========================================
+# 4. Header Section
+# ==========================================
+st.markdown(
+    f"""
+    <div class="header-card">
+        <div>
+            <div class="header-title">تحلیل جامع ساختار سازمانی و حیطه نظارت</div>
+            <div class="header-subtitle">Solico Group – Organizational Structure Analysis & OD Intelligence Dashboard</div>
+        </div>
+        <div>
+            <span style="background: rgba(255,255,255,0.18); padding: 8px 16px; border-radius: 20px; font-size: 13px;">
+                تعداد پست‌های تحت پوشش: {len(filtered_pos):,}
+            </span>
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True
+)
+
+
+# ==========================================
+# 5. Dashboard Tabs (Matching Power BI Pages)
+# ==========================================
+tab_exec, tab_dim_matrix, tab_span_overview, tab_leadership_ratio, tab_job_detail, tab_hierarchy = st.tabs([
+    "📊 ۱. خلاصه مدیریتی (Executive Summary)",
+    "🏢 ۲. ماتریس سنجه‌ها و رهبری (DIM Metrics)",
+    "⚖️ ۳. حیطه نظارت و انطباق (Span of Control)",
+    "👥 ۴. نسبت رهبری به کارکنان (Leadership Ratio)",
+    "🔍 ۵. تحلیل تفصیلی رده‌ها و مشاغل (Span by Job)",
+    "🌳 ۶. کاوشگر ساختار سلسله‌مراتب (Hierarchy Explorer)"
+])
+
+
+# ----------------------------------------------------
+# TAB 1: Executive Summary
+# ----------------------------------------------------
+with tab_exec:
+    st.markdown("#### کارت‌های شاخص کلیدی عملکرد (KPIs)")
+
+    # Metrics calculation
+    total_positions = len(filtered_pos)
+    total_employees = (filtered_pos['Personnel No.'] > 0).sum()
+    total_vacant = (filtered_pos['Personnel No.'] == 0).sum()
+
+    # Management / Command count (Units with span > 0)
+    lead_positions = filtered_units[filtered_units['Span_Position'] > 0]
+    lead_count_pos = len(lead_positions)
+    command_pos_ratio = (lead_count_pos / total_positions * 100) if total_positions > 0 else 0
+    command_emp_ratio = (lead_count_pos / total_employees * 100) if total_employees > 0 else 0
+
+    # Span Medians (excluding zero span records)
+    med_span_emp = filtered_units[filtered_units['Span_Employee'] > 0]['Span_Employee'].median()
+    med_span_pos = filtered_units[filtered_units['Span_Position'] > 0]['Span_Position'].median()
+
+    kpi1, kpi2, kpi3, kpi4, kpi5 = st.columns(5)
+    with kpi1:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-label">کل پست‌های سازمانی</div>
+            <div class="metric-value">{total_positions:,}</div>
+            <div class="metric-subtext">شاغل: {total_employees:,} | بلاتصدی: {total_vacant:,}</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with kpi2:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-label">نسبت پست‌های فرماندهی</div>
+            <div class="metric-value">%{command_pos_ratio:.1f}</div>
+            <div class="metric-subtext">Command Position Ratio</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with kpi3:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-label">نسبت شاغلین فرماندهی</div>
+            <div class="metric-value">%{command_emp_ratio:.1f}</div>
+            <div class="metric-subtext">Command Personnel Ratio</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with kpi4:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-label">میانه حیطه نظارت (شاغلین)</div>
+            <div class="metric-value">{med_span_emp if not np.isnan(med_span_emp) else 0:.1f}</div>
+            <div class="metric-subtext">Median Span (Employee)</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with kpi5:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-label">میانه حیطه نظارت (پستی)</div>
+            <div class="metric-value">{med_span_pos if not np.isnan(med_span_pos) else 0:.1f}</div>
+            <div class="metric-subtext">Median Span (Position)</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+    
+    # Visual: Clustered Column Chart - Median Span by Position Level
+    st.markdown("##### مقایسه میانه حیطه نظارت به تفکیک رده سازمانی (Position Level)")
+    
+    # Merge position levels with units
+    pos_level_df = filtered_pos.groupby('Position Level Text').agg(
+        Active_Employees=('Is_Active_Emp', 'sum'),
+        Total_Positions=('Position', 'count')
+    ).reset_index()
+
+    fig_level = go.Figure()
+    fig_level.add_trace(go.Bar(
+        x=pos_level_df['Position Level Text'],
+        y=pos_level_df['Active_Employees'],
+        name='پرسنل فعال (شاغل)',
         marker_color=SOLICO_BLUE
     ))
-    fig_bar.add_trace(go.Bar(
-        name="شاغلین فعال",
-        x=["فرماندهی (Head)", "غیرفرماندهی (Non-Command)"],
-        y=[head_pers_h, non_command_pers_h],
-        marker_color=SOLICO_TEAL
+    fig_level.add_trace(go.Bar(
+        x=pos_level_df['Position Level Text'],
+        y=pos_level_df['Total_Positions'],
+        name='ظرفیت پست‌های مصوب',
+        marker_color=SOLICO_CYAN
     ))
-    fig_bar.update_layout(
-        barmode="group",
-        font=dict(family="BNazaninCustom, Tahoma", size=13),
-        height=350,
-        margin=dict(l=20, r=20, t=20, b=20),
-        legend=dict(orientation="h", y=-0.1)
+    fig_level.update_layout(
+        barmode='group',
+        template='plotly_white',
+        height=380,
+        margin=dict(l=20, r=20, t=30, b=50),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
     )
-    st.plotly_chart(fig_bar, use_container_width=True)
+    st.plotly_chart(fig_level, use_container_width=True)
 
-# ----------------- جدول تفصیلی حیطه نظارت و خروجی -----------------
-st.markdown("---")
-st.markdown("#### جدول تفصیلی حیطه نظارت (Span of Control Details)")
 
-if not scoped_span.empty:
-    span_display = scoped_span.copy()
-    span_display["Org Name"] = span_display["OrgUnit"].map(org_names_map)
-    st.dataframe(span_display, use_container_width=True, height=360)
+# ----------------------------------------------------
+# TAB 2: Span & Leadership Metrics (DIM)
+# ----------------------------------------------------
+with tab_dim_matrix:
+    st.markdown("#### ماتریس سلسله‌مراتبی ابعاد سازمانی (Dim 1 / Dim 2 / Dim 3)")
     
-    csv_bytes = span_display.to_csv(index=False).encode("utf-8-sig")
-    st.download_button(
-        "📥 دانلود جدول حیطه نظارت (CSV)",
-        data=csv_bytes,
-        file_name="Span_Of_Control_Calculated.csv",
-        mime="text/csv"
+    dim_summary = filtered_units.groupby(['Dim 1', 'Dim 2']).agg(
+        Unit_Count=('Organizational unit', 'count'),
+        Total_Span_Emp=('Span_Employee', 'sum'),
+        Total_Span_Pos=('Span_Position', 'sum'),
+        Median_Span_Emp=('Span_Employee', lambda x: x[x > 0].median() if len(x[x > 0]) > 0 else 0),
+        Median_Span_Pos=('Span_Position', lambda x: x[x > 0].median() if len(x[x > 0]) > 0 else 0)
+    ).reset_index()
+
+    dim_summary['Command Ratio'] = (dim_summary['Unit_Count'] / dim_summary['Total_Span_Pos'] * 100).replace([np.inf, -np.inf], 0).fillna(0).round(1)
+
+    st.dataframe(
+        dim_summary.style.background_gradient(subset=['Median_Span_Emp', 'Median_Span_Pos'], cmap='Blues'),
+        use_container_width=True,
+        height=400
     )
+
+
+# ----------------------------------------------------
+# TAB 3: Span of Control Overview & Status
+# ----------------------------------------------------
+with tab_span_overview:
+    col_ctrl, col_donut = st.columns([1, 2])
+    
+    with col_ctrl:
+        st.markdown("##### انتخاب روش محاسبه")
+        calc_method = st.radio(
+            "مبنای محاسبه حیطه نظارت:",
+            ["بر مبنای شاغلین (Employee)", "بر مبنای پست‌ها (Position)"]
+        )
+        selected_span_col = 'Span_Employee' if "Employee" in calc_method else 'Span_Position'
+        
+        # Categorize span status
+        def get_span_status(span):
+            if span == 0:
+                return "بدون زیردست (صفحه مستقیم)"
+            elif span < 4:
+                return "پایین‌تر از استاندارد (Below Standard)"
+            elif 4 <= span <= 8:
+                return "در حد استاندارد (Within Standard)"
+            else:
+                return "بالاتر از استاندارد (Above Standard)"
+
+        filtered_units['Span_Status'] = filtered_units[selected_span_col].apply(get_span_status)
+        status_counts = filtered_units['Span_Status'].value_counts().reset_index()
+        status_counts.columns = ['وضعیت', 'تعداد']
+        
+    with col_donut:
+        st.markdown(f"##### توزیع وضعیت انطباق حیطه نظارت ({calc_method})")
+        fig_donut = px.pie(
+            status_counts, 
+            values='تعداد', 
+            names='وضعیت', 
+            hole=0.5,
+            color_discrete_sequence=[SOLICO_BLUE, SOLICO_CYAN, SOLICO_AMBER, "#94A3B8"]
+        )
+        fig_donut.update_layout(margin=dict(t=20, b=20, l=20, r=20), height=340)
+        st.plotly_chart(fig_donut, use_container_width=True)
+
+
+# ----------------------------------------------------
+# TAB 4: Leadership-to-Staff Ratio
+# ----------------------------------------------------
+with tab_leadership_ratio:
+    st.markdown("#### مقایسه نسبت‌های رهبری و پرسنل به تفکیک ابعاد سازمانی (Dim 2)")
+    
+    dim2_stats = filtered_units.groupby('Dim 2').agg(
+        Total_Units=('Organizational unit', 'count'),
+        Total_Positions=('Span_Position', 'sum'),
+        Total_Employees=('Span_Employee', 'sum')
+    ).reset_index()
+    
+    dim2_stats = dim2_stats[dim2_stats['Total_Positions'] > 0].sort_values(by='Total_Positions', ascending=True).tail(15)
+    
+    fig_ratio = go.Figure()
+    fig_ratio.add_trace(go.Bar(
+        y=dim2_stats['Dim 2'],
+        x=dim2_stats['Total_Employees'],
+        name='تعداد شاغلین فعال',
+        orientation='h',
+        marker_color=SOLICO_BLUE
+    ))
+    fig_ratio.add_trace(go.Bar(
+        y=dim2_stats['Dim 2'],
+        x=dim2_stats['Total_Positions'],
+        name='تعداد کل پست‌ها',
+        orientation='h',
+        marker_color=SOLICO_CYAN
+    ))
+    fig_ratio.update_layout(
+        barmode='group',
+        template='plotly_white',
+        height=450,
+        margin=dict(l=20, r=20, t=20, b=30),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+    )
+    st.plotly_chart(fig_ratio, use_container_width=True)
+
+
+# ----------------------------------------------------
+# TAB 5: Span of Control (By Dim & Job)
+# ----------------------------------------------------
+with tab_job_detail:
+    st.markdown("#### بررسی توزیع و پراکندگی حیطه نظارت")
+    
+    fig_box = px.box(
+        filtered_units[filtered_units['Span_Employee'] > 0],
+        x='Dim 1',
+        y='Span_Employee',
+        color='Dim 1',
+        title="نمودار پراکندگی و جعبه‌ای حیطه نظارت شاغلین بر حسب بعد سطح ۱"
+    )
+    fig_box.update_layout(height=400, showlegend=False, template='plotly_white')
+    st.plotly_chart(fig_box, use_container_width=True)
+
+
+# ----------------------------------------------------
+# TAB 6: Hierarchy Explorer
+# ----------------------------------------------------
+with tab_hierarchy:
+    st.markdown("#### کاوشگر درختی واحدهای سازمانی (Sunburst View)")
+    
+    # Sunburst visual
+    tree_data = filtered_units[filtered_units['Span_Position'] > 0].head(200)
+    fig_sun = px.sunburst(
+        tree_data,
+        path=['Dim 1', 'Dim 2', 'Org Unit Long Text'],
+        values='Span_Position',
+        color='Span_Position',
+        color_continuous_scale='Blues'
+    )
+    fig_sun.update_layout(height=520, margin=dict(t=20, b=20, l=20, r=20))
+    st.plotly_chart(fig_sun, use_container_width=True)
