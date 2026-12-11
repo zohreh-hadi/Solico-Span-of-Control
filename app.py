@@ -62,39 +62,81 @@ D['_orgkey']=D[dorg].map(key); S['_orgkey']=S[sorg].map(key)
 S=S.drop_duplicates('_orgkey',keep='first')
 D=D.merge(S,on='_orgkey',how='left',suffixes=('','_summary'),indicator='_summary_match')
 # Mapping precedence: HCM exact org unit first, then HRMS organization code; fill only missing dims.
+# Normalize source-specific mapping codes into the same key used by the detail table.
 maprows=[]
-for frame,codecol,source_name in [(hcm,'Org.Unit','HCM'),(hrms,'MD_HR_ORGANIZATION_CODE','HRMS')]:
- col=findcol(frame,codecol)
- if col:
-  x=frame.copy(); x['_mapkey']=x[col].map(key); x['_mapsource']=source_name
-  for dim in ['Dim 1','Dim 2','Dim 3']:
-   actual=findcol(x,dim); x[dim]=x[actual] if actual else ''
-  maprows.append(x[['_mapkey','Dim 1','Dim 2','Dim 3','_mapsource']].drop_duplicates('_mapkey',keep='first'))
+for frame, candidates, source_name in [
+    (hcm, ('Org.Unit','Org Unit','Organizational unit','Organization Unit','_orgkey'), 'HCM'),
+    (hrms, ('MD_HR_ORGANIZATION_CODE','MD HR ORGANIZATION CODE','Org.Unit','Org Unit','Organizational unit','_orgkey'), 'HRMS')]:
+    col=findcol(frame,*candidates)
+    if col is None:
+        # Ignore punctuation/case/spacing differences in known organization-key names.
+        normalized={re.sub(r'[^a-z0-9]','',str(c).casefold()):c for c in frame.columns}
+        wanted=[re.sub(r'[^a-z0-9]','',str(c).casefold()) for c in candidates]
+        col=next((normalized[k] for k in wanted if k in normalized),None)
+    if col is None:
+        maprows.append(pd.DataFrame(columns=['_orgkey','Dim 1','Dim 2','Dim 3','_mapsource']))
+        continue
+    x=frame.copy()
+    x['_orgkey']=x[col].map(key)
+    x['_mapsource']=source_name
+    for dim in ['Dim 1','Dim 2','Dim 3']:
+        actual=findcol(x,dim)
+        x[dim]=x[actual] if actual is not None else ''
+    x=x[['_orgkey','Dim 1','Dim 2','Dim 3','_mapsource']]
+    maprows.append(x.drop_duplicates('_orgkey',keep='first'))
 def applymap(data,mapping,keycol,label):
- if mapping.empty:return data
- x=data.merge(mapping,on=keycol,how='left',suffixes=('','__'+label))
- for dim in ['Dim 1','Dim 2','Dim 3']:
-  other=dim+'__'+label
-  if dim not in x:x[dim]=x[other]
-  else:x[dim]=x[dim].replace('',np.nan).fillna(x[other])
- if '_mapsource' in x:
-  x['_mapping_source']=x['_mapping_source'].fillna(x['_mapsource']) if '_mapping_source' in x else x['_mapsource']
-  x=x.drop(columns=['_mapsource'])
- return x
-# sequential left fills: HCM primary, HRMS fallback, only if HRMS key corresponds to the detailed org code
+    if data is None or mapping is None or mapping.empty or keycol not in data.columns:
+        return data
+    right=mapping.copy()
+    if keycol not in right.columns:
+        # Recover a recognizable organization key, then normalize it to keycol.
+        rcol=findcol(right,'_orgkey','_mapkey','Org.Unit','Org Unit','MD_HR_ORGANIZATION_CODE','Organizational unit')
+        if rcol is None:
+            return data
+        right[keycol]=right[rcol].map(key)
+    else:
+        right[keycol]=right[keycol].map(key)
+    right=right.drop_duplicates(keycol,keep='first')
+    try:
+        x=data.merge(right,on=keycol,how='left',suffixes=('','__'+label),validate='many_to_one')
+    except (KeyError, ValueError, TypeError):
+        # Defensive fallback: explicit left/right keys after checking both sides.
+        rcol=keycol if keycol in right.columns else findcol(right,'_orgkey','_mapkey')
+        if rcol is None or keycol not in data.columns:
+            return data
+        x=data.merge(right,left_on=keycol,right_on=rcol,how='left',suffixes=('','__'+label))
+    for dim in ['Dim 1','Dim 2','Dim 3']:
+        other=dim+'__'+label
+        if dim not in x:
+            x[dim]=x[other] if other in x else ''
+        elif other in x:
+            x[dim]=x[dim].replace('',np.nan).fillna(x[other])
+    if '_mapsource' in x:
+        if '_mapping_source' not in x:
+            x['_mapping_source']=x['_mapsource']
+        else:
+            x['_mapping_source']=x['_mapping_source'].fillna(x['_mapsource'])
+        x=x.drop(columns=['_mapsource'])
+    return x
+# Sequential left fills: HCM primary, HRMS fallback.
 if maprows:
- m=maprows[0]; D=applymap(D,m,'_orgkey','hcm')
- # HRMS code can equal Org.Unit; use normalized key fallback
- if len(maprows)>1:
-  m2=maprows[1]; m2=m2.rename(columns={'_mapsource':'_mapsource_hrms'})
-  x=D.merge(m2,left_on='_orgkey',right_on='_mapkey',how='left',suffixes=('','__hrms'))
-  for dim in ['Dim 1','Dim 2','Dim 3']:
-   other=dim+'__hrms'
-   if other in x: x[dim]=x[dim].replace('',np.nan).fillna(x[other])
-  if '_mapsource_hrms' in x:
-   if '_mapping_source' not in x:x['_mapping_source']=np.nan
-   x['_mapping_source']=x['_mapping_source'].fillna(x['_mapsource_hrms'])
-  D=x.drop(columns=[z for z in ['_mapkey','_mapsource_hrms'] if z in x])
+    D=applymap(D,maprows[0],'_orgkey','hcm')
+    if len(maprows)>1 and not maprows[1].empty:
+        m2=maprows[1].rename(columns={'_mapsource':'_mapsource_hrms'}).copy()
+        # Ensure the HRMS right key exists even if its source column had a variant name.
+        if '_orgkey' not in m2.columns:
+            rcol=findcol(m2,'_mapkey','MD_HR_ORGANIZATION_CODE','Org.Unit','Org Unit')
+            if rcol is not None:m2['_orgkey']=m2[rcol].map(key)
+        if '_orgkey' in m2.columns and '_orgkey' in D.columns:
+            m2=m2.drop_duplicates('_orgkey',keep='first')
+            x=D.merge(m2,left_on='_orgkey',right_on='_orgkey',how='left',suffixes=('','__hrms'))
+            for dim in ['Dim 1','Dim 2','Dim 3']:
+                other=dim+'__hrms'
+                if other in x:x[dim]=x[dim].replace('',np.nan).fillna(x[other])
+            if '_mapsource_hrms' in x:
+                if '_mapping_source' not in x:x['_mapping_source']=np.nan
+                x['_mapping_source']=x['_mapping_source'].fillna(x['_mapsource_hrms'])
+            D=x.drop(columns=[z for z in ['_orgkey__hrms','_mapsource_hrms'] if z in x])
 for dim in ['Dim 1','Dim 2','Dim 3']:
  if dim not in D:D[dim]=''
 # Filter controls
@@ -195,3 +237,4 @@ buf=io.BytesIO();out.to_csv(buf,index=False,encoding='utf-8-sig')
 st.download_button('دانلود دادهٔ فیلترشده / Download filtered joined data',buf.getvalue(),'filtered_od_data.csv','text/csv')
 dictionary=pd.DataFrame([('Org.Unit','کلید واحد در فایل جزئیات','Join key, normalized'),('Organizational unit','کلید واحد در خلاصه','Join key, normalized'),('Dim 1/2/3','ابعاد سازمانی','HCM first, HRMS fallback'),('Position','شناسه پست','Unique within org unit'),('Vacant','وضعیت خالی بودن پست','Employees exclude affirmative vacancy'),('Heads Count','تعداد سرپرستان در خلاصه','Fallback leadership metric'),('Vacancies','جایگاه‌های خالی در خلاصه','Unique org-unit summary')],columns=['Field','شرح فارسی','Definition'])
 st.download_button('دانلود نمونه فرهنگ داده / Download example data dictionary',dictionary.to_csv(index=False).encode('utf-8-sig'),'data_dictionary.csv','text/csv')
+
