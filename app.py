@@ -748,3 +748,182 @@ with t3:
     v_c1, v_c2 = st.columns(2)
 
     with v_c1:
+
+        span_counts = sub_units['Span_Position'].fillna(0).astype(int).value_counts().sort_index()
+        fig_span = go.Figure(go.Bar(
+            x=span_counts.index.astype(str),
+            y=span_counts.values,
+            marker_color=BLUE,
+            text=span_counts.values,
+            textposition='outside',
+            name='تعداد واحدها',
+        ))
+        show_chart(fig_span, 'branch_span_distribution', title_text='توزیع حیطه نظارت پستی در شاخه',
+                   height=350, xaxis_title='تعداد پست‌های تحت نظارت', yaxis_title='تعداد واحدها')
+
+    with v_c2:
+        dim_counts = sub_units['Dim 1'].fillna(UNMAPPED).value_counts().head(12).sort_values()
+        fig_dim = go.Figure(go.Bar(
+            x=dim_counts.values,
+            y=dim_counts.index,
+            orientation='h',
+            marker_color=CYAN,
+            text=dim_counts.values,
+            textposition='outside',
+        ))
+        show_chart(fig_dim, 'branch_dim_distribution', title_text='ترکیب واحدهای شاخه بر اساس بعد اول',
+                   height=350, xaxis_title='تعداد واحدها', yaxis_title='بعد اول')
+
+# ------------------------------------------
+# Tab 4: Span of Control & Compliance
+# ------------------------------------------
+with t4:
+    st.markdown('#### تحلیل حیطه نظارت و انطباق ساختار')
+    threshold = st.selectbox('حد بالای حیطه نظارت قابل قبول', [5, 7, 10, 12], index=1, key='soc_threshold')
+    eligible = filtered_units[filtered_units['Elected_Head_Pos'].notna()].copy()
+    if eligible.empty:
+        st.info('در فیلترهای انتخاب‌شده واحد دارای پست فرماندهی وجود ندارد.')
+    else:
+        span_vals = pd.to_numeric(eligible['Span_Position'], errors='coerce').fillna(0)
+        zero_count = int(span_vals.eq(0).sum())
+        compliant_count = int(span_vals.between(1, threshold).sum())
+        high_count = int(span_vals.gt(threshold).sum())
+        kpi = st.columns(4)
+        summary = [
+            ('واحدهای دارای فرمانده', f'{len(eligible):,}', 'بر مبنای پست فرماندهی منتخب'),
+            ('در محدوده ۱ تا حد مجاز', f'{compliant_count:,}', percent_label(compliant_count, len(eligible))),
+            ('بدون زیرمجموعه', f'{zero_count:,}', 'حیطه پستی برابر صفر'),
+            (f'بالاتر از {threshold}', f'{high_count:,}', 'نیازمند بررسی ظرفیت نظارت'),
+        ]
+        for col, (label, value, note) in zip(kpi, summary):
+            col.markdown(f'<div class="kpi-card"><div>{label}</div><div class="kpi-value">{value}</div><div class="kpi-note">{note}</div></div>', unsafe_allow_html=True)
+
+        left, right = st.columns(2)
+        with left:
+            bins = eligible['Span_Position'].fillna(0).astype(int).value_counts().sort_index()
+            fig = go.Figure(go.Bar(x=bins.index.astype(str), y=bins.values, marker_color=BLUE,
+                                   text=bins.values, textposition='outside'))
+            show_chart(fig, 'soc_distribution', title_text='توزیع حیطه نظارت پستی',
+                       xaxis_title='حیطه نظارت', yaxis_title='تعداد واحدها', height=400)
+        with right:
+            compliance = pd.DataFrame({
+                'وضعیت': ['بدون زیرمجموعه', f'مجاز (۱ تا {threshold})', f'بالاتر از {threshold}'],
+                'تعداد': [zero_count, compliant_count, high_count],
+            })
+            fig = px.pie(compliance, names='وضعیت', values='تعداد', hole=0.48,
+                         color_discrete_sequence=[AMBER, GREEN, RED])
+            show_chart(fig, 'soc_compliance', title_text='وضعیت انطباق حیطه نظارت', height=400)
+
+        exceptions = eligible[(eligible['Span_Position'].fillna(0) == 0) |
+                              (eligible['Span_Position'].fillna(0) > threshold)].copy()
+        st.markdown('##### واحدهای نیازمند بررسی')
+        if exceptions.empty:
+            st.success('واحد خارج از محدوده انتخاب‌شده وجود ندارد.')
+        else:
+            exception_view = exceptions[[
+                'Organizational unit', 'Org Unit Long Text', 'Dim 1', 'Dim 2',
+                'Span_Position', 'Span_Employee', 'Elected_Head_Pos', 'Head_Pos_Rationale'
+            ]].rename(columns={
+                'Organizational unit': 'کد واحد', 'Org Unit Long Text': 'شرح واحد',
+                'Dim 1': 'بعد اول', 'Dim 2': 'بعد دوم', 'Span_Position': 'حیطه پستی',
+                'Span_Employee': 'حیطه پرسنلی', 'Elected_Head_Pos': 'پست فرمانده',
+                'Head_Pos_Rationale': 'مبنای انتخاب فرمانده',
+            }).sort_values('حیطه پستی', ascending=False)
+            st.dataframe(exception_view, use_container_width=True, hide_index=True)
+
+# ------------------------------------------
+# Tab 5: Leadership Ratios
+# ------------------------------------------
+with t5:
+    st.markdown('#### نسبت رهبری و سهم پست‌های فرماندهی')
+    total_positions = len(filtered_pos)
+    active_employees = int(filtered_pos['Is_Active_Emp'].sum())
+    leader_positions = filtered_units['Elected_Head_Pos'].dropna().nunique()
+    leader_employees = filtered_units['Elected_Head_Emp'].dropna().nunique()
+    k1, k2, k3, k4 = st.columns(4)
+    leader_cards = [
+        ('نسبت فرماندهی به کل پست‌ها', percent_label(leader_positions, total_positions), f'{leader_positions:,} از {total_positions:,}'),
+        ('نسبت فرماندهی به شاغلان', percent_label(leader_employees, active_employees), f'{leader_employees:,} از {active_employees:,}'),
+        ('پست‌های فرماندهی منتخب', f'{leader_positions:,}', 'پست‌های یکتای سرپرستی'),
+        ('فرماندهان شاغل یکتا', f'{leader_employees:,}', 'بر مبنای شماره پرسنلی'),
+    ]
+    for col, (label, value, note) in zip([k1, k2, k3, k4], leader_cards):
+        col.markdown(f'<div class="kpi-card"><div>{label}</div><div class="kpi-value">{value}</div><div class="kpi-note">{note}</div></div>', unsafe_allow_html=True)
+
+    by_dim = []
+    for dim_value, grp in filtered_units.groupby('Dim 1', dropna=False):
+        ids = grp['Organizational unit']
+        pos_grp = filtered_pos[filtered_pos['Org.Unit'].isin(ids)]
+        heads_pos = grp['Elected_Head_Pos'].dropna().nunique()
+        heads_emp = grp['Elected_Head_Emp'].dropna().nunique()
+        by_dim.append({
+            'بعد اول': UNMAPPED if pd.isna(dim_value) else dim_value,
+            'کل پست‌ها': len(pos_grp),
+            'شاغلان': int(pos_grp['Is_Active_Emp'].sum()),
+            'پست فرماندهی': heads_pos,
+            'فرمانده شاغل': heads_emp,
+            'نسبت فرماندهی به پست': heads_pos / len(pos_grp) if len(pos_grp) else 0,
+            'نسبت فرماندهی به شاغل': heads_emp / int(pos_grp['Is_Active_Emp'].sum()) if int(pos_grp['Is_Active_Emp'].sum()) else 0,
+        })
+    leadership = pd.DataFrame(by_dim)
+    if leadership.empty:
+        st.info('داده‌ای برای محاسبه نسبت رهبری در فیلترهای انتخاب‌شده موجود نیست.')
+    else:
+        show = leadership.sort_values('کل پست‌ها', ascending=False).head(15)
+        fig = go.Figure([
+            go.Bar(x=show['بعد اول'], y=show['نسبت فرماندهی به پست'], name='نسبت فرماندهی به پست', marker_color=BLUE),
+            go.Bar(x=show['بعد اول'], y=show['نسبت فرماندهی به شاغل'], name='نسبت فرماندهی به شاغل', marker_color=CYAN),
+        ])
+        show_chart(fig, 'leadership_by_dim', title_text='مقایسه نسبت رهبری در ابعاد سازمانی',
+                   barmode='group', yaxis_tickformat='.0%', height=430)
+        leadership_display = leadership.copy()
+        for col in ['نسبت فرماندهی به پست', 'نسبت فرماندهی به شاغل']:
+            leadership_display[col] = leadership_display[col].map(lambda v: f'{v:.1%}')
+        st.dataframe(leadership_display.sort_values('کل پست‌ها', ascending=False),
+                     use_container_width=True, hide_index=True)
+
+# ------------------------------------------
+# Tab 6: Organizational Hierarchy
+# ------------------------------------------
+with t6:
+    st.markdown('#### نمای سلسله‌مراتب واحدهای سازمانی')
+    hierarchy = filtered_units.copy()
+    if hierarchy.empty:
+        st.info('واحدی با فیلترهای فعلی یافت نشد.')
+    else:
+        visible_ids = set(hierarchy['Organizational unit'].tolist())
+        labels = hierarchy.set_index('Organizational unit')['Org Unit Long Text'].fillna('').to_dict()
+        ids, parents, node_labels, values = [], [], [], []
+        for _, unit in hierarchy.iterrows():
+            uid = unit['Organizational unit']
+            parent = unit['Parent_Org_Code']
+            ids.append(str(uid))
+            parents.append(str(parent) if parent in visible_ids and parent != uid else '')
+            node_labels.append(str(labels.get(uid, uid)))
+            values.append(max(1, int((filtered_pos['Org.Unit'] == uid).sum())))
+        fig = go.Figure(go.Treemap(
+            ids=ids, labels=node_labels, parents=parents, values=values,
+            branchvalues='total',
+            marker=dict(colors=values, colorscale=[[0, '#DCEEF8'], [1, BLUE]],
+                        line=dict(color='white', width=1)),
+            hovertemplate='<b>%{label}</b><br>پست‌ها: %{value}<extra></extra>',
+            root=dict(color='#F1F5F9'),
+        ))
+        show_chart(fig, 'organizational_hierarchy', title_text='درخت واحدهای سازمانی (اندازه بر اساس تعداد پست)',
+                   height=650, margin=dict(l=15, r=15, t=55, b=15))
+
+        hierarchy_view = hierarchy[[
+            'Organizational unit', 'Org Unit Long Text', 'Parent_Org_Code',
+            'Dim 1', 'Dim 2', 'Dim 3', 'Span_Position', 'Span_Employee',
+            'Elected_Head_Pos', 'Elected_Head_Emp'
+        ]].copy()
+        hierarchy_view['تعداد پست'] = hierarchy_view['Organizational unit'].map(
+            filtered_pos.groupby('Org.Unit').size()
+        ).fillna(0).astype(int)
+        hierarchy_view = hierarchy_view.rename(columns={
+            'Organizational unit': 'کد واحد', 'Org Unit Long Text': 'شرح واحد',
+            'Parent_Org_Code': 'کد واحد والد', 'Dim 1': 'بعد اول', 'Dim 2': 'بعد دوم',
+            'Dim 3': 'بعد سوم', 'Span_Position': 'حیطه پستی', 'Span_Employee': 'حیطه پرسنلی',
+            'Elected_Head_Pos': 'پست فرمانده', 'Elected_Head_Emp': 'شماره پرسنلی فرمانده',
+        }).sort_values(['کد واحد'])
+        st.dataframe(hierarchy_view, use_container_width=True, hide_index=True)
