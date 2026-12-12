@@ -240,11 +240,21 @@ def median_label(value):
 def percent_label(numerator, denominator):
     return f'{numerator / denominator:.1%}' if denominator else '—'
 
-def show_chart(fig, key, height=380, **layout):
+def show_chart(fig, key, height=380, title_text=None, **layout):
+    title_dict = dict(font=dict(size=16), x=0.5, xanchor='center')
+    if title_text:
+        title_dict['text'] = title_text
+    elif 'title' in layout:
+        val = layout.pop('title')
+        if isinstance(val, str):
+            title_dict['text'] = val
+        elif isinstance(val, dict):
+            title_dict.update(val)
+
     fig.update_layout(
         template='plotly_white',
         font=dict(family='B Nazanin, Tahoma', size=13, color=NAVY),
-        title=dict(font=dict(size=16), x=0.5, xanchor='center'),
+        title=title_dict,
         height=height,
         margin=dict(l=30, r=30, t=50, b=50),
         legend=dict(orientation='h', y=1.08, x=0.5, xanchor='center'),
@@ -256,13 +266,11 @@ def show_chart(fig, key, height=380, **layout):
 # 4. Data Processing Core Engine
 # ==========================================
 def load_and_process_od_data(csv_bytes, unit_bytes, dimension_bytes):
-    # الف: جدول پست‌های سازمانی
     positions = pd.read_csv(BytesIO(csv_bytes), low_memory=False)
     positions['Org.Unit'] = org_code(positions['Org.Unit'])
     positions['Position'] = org_code(positions['Position'])
     positions['Personnel No.'] = numeric(positions['Personnel No.'])
 
-    # قاعده بلاتصدی صرفاً Personnel No. == 0
     personnel = positions['Personnel No.']
     positions['Is_Vacant'] = personnel.eq(0).fillna(False)
     positions['Is_Active_Emp'] = personnel.gt(0).fillna(False)
@@ -274,14 +282,12 @@ def load_and_process_od_data(csv_bytes, unit_bytes, dimension_bytes):
     positions['Employee_Name'] = (fn.astype(str) + ' ' + ln.astype(str)).str.strip().replace('', 'بلاتصدی')
     positions.loc[positions['Is_Vacant'], 'Employee_Name'] = 'بلاتصدی'
 
-    # ب: جدول واحدهای سازمانی
     units = pd.read_excel(BytesIO(unit_bytes), sheet_name='Sheet1')
     units['Organizational unit'] = org_code(units['Organizational unit'])
     units['Parent_Org_Code'] = org_code(units['Higher Org.Unit'])
     units['Direct_Head_Pos'] = org_code(units['Head Position'])
     units['Org Unit Long Text'] = units['Org Unit Long Text'].fillna(units['Organizational unit'].astype(str))
 
-    # ج: تطبیق ابعاد سه‌گانه
     mapping_frames = []
     with pd.ExcelFile(BytesIO(dimension_bytes)) as workbook:
         for sheet, key in [('HRMS', 'MD_HR_ORGANIZATION_CODE'), ('HCM', 'Org.Unit')]:
@@ -298,7 +304,6 @@ def load_and_process_od_data(csv_bytes, unit_bytes, dimension_bytes):
     units = units.merge(dimension_map, on='Organizational unit', how='left')
     units[DIMS] = units[DIMS].fillna(UNMAPPED)
 
-    # اتصال اطلاعات ابعاد به پست‌ها برای گزارش تفصیلی
     unit_lookup = units[['Organizational unit', 'Org Unit Long Text', *DIMS]]
     positions = positions.merge(unit_lookup, left_on='Org.Unit', right_on='Organizational unit', how='left', suffixes=('', '_unit'))
 
@@ -307,7 +312,6 @@ def load_and_process_od_data(csv_bytes, unit_bytes, dimension_bytes):
     active_positions = set(positions.loc[positions['Is_Active_Emp'], 'Position'])
     active_positions.discard(0)
 
-    # محاسبه Final Head Position
     def find_final_head(unit_code):
         visited = set()
         while unit_code and unit_code not in visited:
@@ -320,7 +324,6 @@ def load_and_process_od_data(csv_bytes, unit_bytes, dimension_bytes):
 
     units['Final Head Position'] = units['Organizational unit'].map(find_final_head)
     
-    # حیطه نظارت بر حسب پرسنل و پست
     units['Span_Employee'] = units['Organizational unit'].map(
         positions.loc[positions['Is_Active_Emp']].groupby('Org.Unit').size()
     ).fillna(0).astype(int)
@@ -352,7 +355,6 @@ with st.sidebar:
 
 st.markdown('<div class="solico-header">داشبورد تحلیل ساختار سازمانی و حیطه نظارت<small>SOLICO GROUP</small></div>', unsafe_allow_html=True)
 
-# فیلد بارگذاری اولیه
 if 'od_data' not in st.session_state:
     gen = st.session_state['od_upload_generation']
     with st.form(key=f'upload_form_{gen}'):
@@ -420,7 +422,7 @@ with t1:
         go.Bar(x=lv['Position Level Text'], y=lv['Active'], name='شاغلان فعال', marker_color=BLUE),
         go.Bar(x=lv['Position Level Text'], y=lv['Total'], name='کل پست‌ها (شامل بلاتصدی)', marker_color=CYAN)
     ])
-    show_chart(fig_lv, 'lv_ch', barmode='group', title='توزیع پست‌های سازمانی و شاغلان در سطوح شغلی')
+    show_chart(fig_lv, 'lv_ch', barmode='group', title_text='توزیع پست‌های سازمانی و شاغلان در سطوح شغلی')
 
 # ------------------------------------------
 # Tab 2: DIM Metrics
@@ -513,7 +515,6 @@ with t3:
                         st.rerun()
 
     with dR:
-        # استخراج زیرمجموعه‌های شاخه جاری
         def get_all_subordinates(root):
             result = [root]
             queue = [root]
@@ -528,7 +529,6 @@ with t3:
         sub_units = df_units[df_units['Organizational unit'].isin(sub_unit_ids)]
         sub_pos = df_pos[df_pos['Org.Unit'].isin(sub_unit_ids)]
         
-        # واحدهایی با پست فرماندهی اما حیطه صفر
         zero_span_units = sub_units[(sub_units['Direct_Head_Pos'] > 0) & (sub_units['Span_Position'] == 0)]
         
         st.markdown(
@@ -540,7 +540,6 @@ with t3:
             unsafe_allow_html=True
         )
         
-        # جدول تعاملی جزئیات پست‌های فرماندهی صفر
         with st.expander('مشاهده جزئیات پست‌های فرماندهی بدون زیرمجموعه (حیطه صفر)'):
             if not zero_span_units.empty:
                 z_positions = df_pos[df_pos['Position'].isin(zero_span_units['Direct_Head_Pos'])]
@@ -581,7 +580,6 @@ with t3:
             unsafe_allow_html=True
         )
 
-        # نمودار مقایسه دوبل برای زیرمجموعه‌های مستقیم
         if not children.empty:
             c_chart = children.sort_values('Span_Position').tail(8)
             fig_grouped = go.Figure([
@@ -605,7 +603,7 @@ with t3:
                 'grouped_span_ch',
                 height=360,
                 barmode='group',
-                title='مقایسه حیطه نظارت زیرمجموعه‌ها (پست در برابر شاغل)'
+                title_text='مقایسه حیطه نظارت زیرمجموعه‌ها (پست در برابر شاغل)'
             )
 
 # ------------------------------------------
@@ -666,7 +664,7 @@ with t5:
         go.Bar(y=ld['Dim 2'], x=ld['Emp'], name='شاغلان', orientation='h', marker_color=BLUE),
         go.Bar(y=ld['Dim 2'], x=ld['Pos'], name='پست‌ها', orientation='h', marker_color=CYAN)
     ])
-    show_chart(fig_lead, 'lead_ratio_ch', barmode='group', title='نسبت تمرکز پست‌ها و شاغلان در Dim 2')
+    show_chart(fig_lead, 'lead_ratio_ch', barmode='group', title_text='نسبت تمرکز پست‌ها و شاغلان در Dim 2')
 
 # ------------------------------------------
 # Tab 6: Complete Hierarchy Explorer
