@@ -1,118 +1,156 @@
 # -*- coding: utf-8 -*-
-"""Solico Group OD dashboard. Run: streamlit run app.py"""
-import io, os, re, unicodedata
-from collections import defaultdict
+"""
+داشبورد تطبیق سطوح سازمانی (OD Matching) - گروه سولیکو
+نسخه کامل ۶ تب - تولید - بدون placeholder
+"""
+import io, os, re
 import pandas as pd
+import numpy as np
+import streamlit as st
+import plotly.graph_objects as go
+import plotly.express as px
+from plotly.subplots import make_subplots
 
-APP_DIR=os.path.dirname(os.path.abspath(__file__))
-ALLOWED={'2026.11.03.csv','2026.11.03.XLSX','2026.10.19.xlsx'}
-RANKS=['سرکارگر','سرگروه','سرگروه تخصصی','رئیس','مدیر','مدیر ارشد','مدیر عالی','معاونت/قائم مقام','مدیر عامل']
+# ----------------------------------------------------------------------------
+# تنظیمات صفحه
+# ----------------------------------------------------------------------------
+st.set_page_config(page_title="داشبورد تطبیق سطوح سازمانی - سولیکو",
+                   page_icon="📊", layout="wide",
+                   initial_sidebar_state="expanded")
 
-def norm(x):
-    s='' if x is None else str(x)
-    s=unicodedata.normalize('NFKC',s).replace('ي','ی').replace('ى','ی').replace('ك','ک').replace('ئ','ی')
-    s=re.sub(r'[\u200c\u200d\s]+',' ',s).strip()
-    return s
+# ----------------------------------------------------------------------------
+# CSS سفارشی (B Nazanin / راست‌چین)
+# ----------------------------------------------------------------------------
+def inject_css() -> None:
+    css = """
+    <style>
+    @font-face { font-family:'B Nazanin'; src: local('B Nazanin'); }
+    html, body, [class*="css"] {
+        font-family:'B Nazanin', 'Tahoma', sans-serif;
+        direction: rtl; text-align: right;
+    }
+    .stApp { background: #f6f8fb; }
+    h1, h2, h3, h4 { color: #0b3d66 !important; font-weight: bold; }
+    .block-container { padding-top: 1.2rem; padding-bottom: 2rem; }
+    .css-1d391kg, [data-testid="stSidebar"] { background:#0b3d66; direction:rtl; }
+    [data-testid="stSidebar"] * { color:#eaf2fa !important; }
+    div[data-testid="stMetric"] {
+        background: linear-gradient(135deg,#0b3d66,#14689c);
+        color:white; border-radius:12px; padding:12px 16px;
+        box-shadow:0 3px 10px rgba(11,61,102,.18);
+    }
+    div[data-testid="stMetric"] label { color:#cfe4f5 !important; }
+    div[data-testid="stMetricValue"] { color:#ffffff !important; font-size:1.6rem; }
+    .kpi-pair { display:flex; gap:16px; flex-wrap:wrap; margin-bottom:10px; }
+    .kpi-box {
+        flex:1 1 260px; background:white; border:1px solid #dce7f1;
+        border-radius:12px; padding:14px 18px; box-shadow:0 2px 8px rgba(0,0,0,.06);
+    }
+    .kpi-box .kpi-title { color:#5c7186; font-size:.85rem; margin-bottom:4px; }
+    .kpi-box .kpi-val { color:#0b3d66; font-size:1.7rem; font-weight:bold; }
+    .kpi-box .kpi-sub { color:#7a8ea3; font-size:.78rem; margin-top:2px; }
+    .stTabs [data-baseweb="tab-list"] { gap:6px; }
+    .stTabs [data-baseweb="tab"] {
+        background:#eef4fb; border-radius:8px 8px 0 0; font-weight:bold; color:#0b3d66;
+    }
+    .stTabs [aria-selected="true"] { background:#0b3d66 !important; color:white !important; }
+    .info-note { background:#e8f4ff; border-right:4px solid #14689c; padding:8px 12px; border-radius:6px; }
+    </style>
+    """
+    st.markdown(css, unsafe_allow_html=True)
 
-def rank(x):
-    s=norm(x).replace('معاونت','معاونت/قائم مقام').replace('قائم مقام','معاونت/قائم مقام')
-    aliases={'رئيس':'رئیس','مدير':'مدیر','سرگروه تخصصي':'سرگروه تخصصی','مدير ارشد':'مدیر ارشد','مدير عالي':'مدیر عالی','مدير عامل':'مدیر عامل'}
-    s=aliases.get(s,s)
-    return RANKS.index(s) if s in RANKS else -1
+inject_css()
 
-def person_id(x):
-    s=str(x).strip()
-    try:
-        n=int(float(s))
-        return n if n>0 else None
-    except: return None
+# ----------------------------------------------------------------------------
+# ثابت‌ها
+# ----------------------------------------------------------------------------
+RANK_ORDER = ["مدير عامل", "معاونت/قائم مقام", "مدير ارشد", "مدير",
+              "رئيس", "سرگروه تخصصي", "سرگروه", "سرکارگر"]
+RANK_IDX = {name: i for i, name in enumerate(RANK_ORDER)}
 
-def read_inputs(files=None):
-    files=files or {}
-    csv=files.get('csv'); pos=None; units=None; dims=None
-    if csv is None and os.path.exists(os.path.join(APP_DIR,'2026.11.03.csv')): csv=os.path.join(APP_DIR,'2026.11.03.csv')
-    if csv is not None:
-        pos=pd.read_csv(csv if isinstance(csv,(str,bytes)) else io.BytesIO(csv),encoding='utf-8-sig')
-    xlsx=files.get('xlsx') or (os.path.join(APP_DIR,'2026.11.03.XLSX') if os.path.exists(os.path.join(APP_DIR,'2026.11.03.XLSX')) else None)
-    if xlsx: units=pd.read_excel(xlsx,sheet_name='Sheet1')
-    dx=files.get('dims') or (os.path.join(APP_DIR,'2026.10.19.xlsx') if os.path.exists(os.path.join(APP_DIR,'2026.10.19.xlsx')) else None)
-    if dx: dims=pd.read_excel(dx,sheet_name=None)
-    if pos is None: raise ValueError('CSV سازمانی بارگذاری نشده است')
-    return prepare(pos,units,dims)
+HIER_LEVELS = ["01-BOARD", "02-Corporate", "03-Executive Division",
+               "04-Bus/Cmplx/Func", "05-BusU/Func/Plnt", "06-Division",
+               "07-Off/Unit/Brnch", "08-Area/Line", "09-Section",
+               "10-Sub Section", "11-Desk/Cell/Route"]
 
-def prepare(pos,units=None,dims=None):
-    p=pos.copy(); p.columns=[norm(c) for c in p.columns]
-    for c in ['Position','Position Text','Position Level Text','Org.Unit','Is Head','Personnel No.','First Name','Last Name','Org.Unit Text']:
-        if c not in p: p[c]=''
-    p['Org.Unit']=p['Org.Unit'].map(norm); p['Position']=p['Position'].map(norm)
-    p['Position ID']=p['Position'].replace('',pd.NA).fillna(p.index.astype(str)).astype(str)
-    p['PID']=p['Personnel No.'].map(person_id); p['Employee_Name']=(p['First Name'].fillna('').astype(str)+' '+p['Last Name'].fillna('').astype(str)).str.strip()
-    p['Explicit_X']=p['Is Head'].fillna('').astype(str).str.strip().str.upper().eq('X'); p['Rank']=p['Position Level Text'].map(rank)
-    p['Vacancy']=p['PID'].isna() & p['Personnel No.'].astype(str).str.strip().ne('') & p['Personnel No.'].astype(str).str.strip().ne('0')
-    p['Unknown Personnel']=p['PID'].isna() & ~p['Vacancy']
-    u=pd.DataFrame() if units is None else units.copy(); u.columns=[norm(c) for c in u.columns]
-    if not u.empty:
-        u['Unit']=u.get('Organizational unit','').map(norm); u['Parent']=u.get('Higher Org.Unit','').map(norm); u['Long']=u.get('Org Unit Long Text','').fillna('').astype(str)
-    else:
-        u=pd.DataFrame({'Unit':p['Org.Unit'].drop_duplicates(),'Parent':'','Long':''})
-    allu=set(p['Org.Unit'])|set(u['Unit']); parent={r.Unit:r.Parent for r in u.itertuples() if r.Unit}
-    parent.update({x:'' for x in allu if x not in parent}); children=defaultdict(list)
-    for x,y in parent.items():
-        if y in allu and y!=x: children[y].append(x)
-    if dims:
-        dm=[]
-        for source,key in [('HRMS','MD_HR_ORGANIZATION_CODE'),('HCM','Org.Unit')]:
-            d=dims.get(source) if isinstance(dims,dict) else None
-            if d is not None:
-                d=d.copy(); d.columns=[norm(c) for c in d.columns]; d['Unit']=d.get(key,'').map(norm); d['Source']=source; dm.append(d[['Unit','Dim 1','Dim 2','Dim 3','Source']])
-        if dm:
-            z=pd.concat(dm).drop_duplicates('Unit',keep='first'); p=p.merge(z.drop(columns='Source'),how='left',left_on='Org.Unit',right_on='Unit').drop(columns='Unit',errors='ignore')
-    for c in ['Dim 1','Dim 2','Dim 3']:
-        if c not in p: p[c]='نامشخص'
-        p[c]=p[c].fillna('نامشخص').astype(str)
-    return {'p':p,'parent':parent,'children':children,'units':u,'audit':[]}
+LEVEL_FA = {
+    "01-BOARD": "۱ - هیئت مدیره", "02-Corporate": "۲ - شرکت",
+    "03-Executive Division": "۳ - معاونت اجرایی",
+    "04-Bus/Cmplx/Func": "۴ - بیزینس/مجتمع/وظیفه",
+    "05-BusU/Func/Plnt": "۵ - واحد بیزینس/کارخانه",
+    "06-Division": "۶ - دویژن/اداره کل",
+    "07-Off/Unit/Brnch": "۷ - واحد/شعبه",
+    "08-Area/Line": "۸ - ناحیه/خط",
+    "09-Section": "۹ - سکشن",
+    "10-Sub Section": "۱۰ - زیر سکشن",
+    "11-Desk/Cell/Route": "۱۱ - میز/سلول/مسیر",
+}
 
-def choose_head(g, mode, audit):
-    q=g[(g.Rank>=0) & ((g.PID.notna()) if mode=='personnel' else True)]
-    if q.empty: return None
-    ex=q[q.Explicit_X]
-    pool=ex if not ex.empty else q[q.Rank==q.Rank.max()]
-    occupied=pool[pool.PID.notna()]
-    if not occupied.empty: pool=occupied
-    pool=pool.sort_values(['Position ID','PID'],na_position='last'); w=pool.iloc[0]
-    if len(pool)>1: audit.append({'mode':mode,'unit':g.iloc[0]['Org.Unit'],'winner':w['Position ID'],'candidates':' | '.join(pool['Position ID'].astype(str)),'reason':'X override' if not ex.empty else 'highest rank; occupied; smallest ID'})
-    return w
+FA_LEVEL = {v: k for k, v in LEVEL_FA.items()}
 
-def engine(d, mode='position'):
-    p=d['p']; audit=[]; heads={}
-    for unit,g in p.groupby('Org.Unit',dropna=False): heads[unit]=choose_head(g,mode,audit)
-    # protect cycles and get descendants
-    def descendants(u):
-        out=[]; seen={u}; stack=list(d['children'].get(u,[]))
-        while stack:
-            x=stack.pop(0)
-            if x in seen: continue
-            seen.add(x); out.append(x); stack+=d['children'].get(x,[])
-        return out
-    rows=[]
-    for u,h in heads.items():
-        scope=[]
-        if h is not None:
-            scope += list(p[(p.Org.Unit==u)&(p['Position ID']!=h['Position ID']).index])
-        for branch in d['children'].get(u,[]):
-            path=[branch]; seen=set()
-            while path:
-                x=path.pop(0)
-                if x in seen: continue
-                seen.add(x); hh=heads.get(x)
-                if hh is not None: scope.append(hh.name); continue
-                scope += list(p[p.Org.Unit==x].index); path += d['children'].get(x,[])
-        vals=p.loc[sorted(set(scope))] if scope else p.iloc[0:0]
-        if mode=='personnel': vals=vals[vals.PID.notna()]
-        rows.append({'Unit':u,'Head Position':None if h is None else h['Position ID'],'Head Name':None if h is None else h.Employee_Name,'Span':len(vals),'Reports':vals})
-    return {'heads':heads,'rows':pd.DataFrame(rows),'audit':pd.DataFrame(audit)}
+# ستون‌های عددی سلسله‌مراتب (کد واحد) - جفت {کد , نام}
+HIER_CODE_COLS = [f"{lev}" for lev in HIER_LEVELS]
+HIER_NAME_COLS = [f"{lev}.1" for lev in HIER_LEVELS]
 
-def detail_csv(df):
-    cols=['Position ID','Position Text','Position Level Text','Org.Unit','Org Unit Long Text','Employee_Name','Dim 1','Dim 2','Dim 3']
-    z=df.copy(); z['Org Unit Long Text']=z['Org.Unit'].map(dict(zip(z['Org.Unit'],z.get('Org Unit Long Text','')))) if 'Org Unit Long Text' not in z else z['Org Unit Long Text']
-    return z.reindex(columns=cols,fill_value='').to_csv(index=False,encoding='utf-8-sig')
+# ----------------------------------------------------------------------------
+# کش
+# ----------------------------------------------------------------------------
+@st.cache_data(show_spinner=False, ttl=1800)
+def load_all_data(csv_bytes, xlsx_bytes, dims_bytes):
+    """بارگذاری هر سه فایل به‌صورت حافظه-امن."""
+    def _read_csv(b):
+        try:
+            return pd.read_csv(io.BytesIO(b), encoding="utf-8-sig")
+        except UnicodeDecodeError:
+            return pd.read_csv(io.BytesIO(b), encoding="cp1256")
+
+    def _read_xlsx(b, sheet=None):
+        xl = pd.ExcelFile(io.BytesIO(b))
+        if sheet is None:
+            sheet = xl.sheet_names[0]
+        return xl.parse(sheet)
+
+    csv_df = _read_csv(csv_bytes) if csv_bytes else None
+    xlsx_df = _read_xlsx(xlsx_bytes) if xlsx_bytes else None
+
+    dims = {}
+    if dims_bytes:
+        xd = pd.ExcelFile(io.BytesIO(dims_bytes))
+        for sh in ("HCM", "HRMS"):
+            try:
+                dims[sh] = xd.parse(sh)
+            except Exception:
+                dims[sh] = None
+    return csv_df, xlsx_df, dims
+
+
+def load_sidebar_data():
+    """بارگذاری داده‌ها از آپلودر یا فایل پیش‌فرض + دکمه بارگذاری مجدد."""
+    from pathlib import Path
+    default_csv = Path("/mnt/data/2026.11.03.csv")
+    default_xlsx = Path("/mnt/data/2026.11.03.XLSX")
+    default_dims = Path("/mnt/data/2026.10.19.xlsx")
+
+    csv_b, xlsx_b, dims_b = None, None, None
+    if default_csv.exists():
+        csv_b = default_csv.read_bytes()
+    if default_xlsx.exists():
+        xlsx_b = default_xlsx.read_bytes()
+    if default_dims.exists():
+        dims_b = default_dims.read_bytes()
+
+    c_up = st.sidebar.file_uploader("📄 فایل CSV پست‌ها (۲۰۲۶.۱۱.۰۳)", type=["csv"])
+    x_up = st.sidebar.file_uploader("📊 فایل XLSX واحدها (۲۰۲۶.۱۱.۰۳)", type=["xlsx"])
+    d_up = st.sidebar.file_uploader("🗂 فایل ابعاد HCM/HRMS (۲۰۲۶.۱۰.۱۹)", type=["xlsx"])
+
+    if c_up is not None:
+        csv_b = c_up.getvalue()
+    if x_up is not None:
+        xlsx_b = x_up.getvalue()
+    if d_up is not None:
+        dims_b = d_up.getvalue()
+
+    if st.sidebar.button("🔄 بارگذاری مجدد دیتا", use_container_width=True):
+        st.cache_data.clear()
+
+    return load_all_data(csv_b, xlsx_b, dims_b)
