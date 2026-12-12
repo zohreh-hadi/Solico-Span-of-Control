@@ -79,6 +79,20 @@ st.markdown(
         background-color: #EEF2F6;
         border-left: 1px solid #CBD5E1;
     }}
+    
+    /* رفع کامل خط عمودی روی صفحه در گوشی و صفحات باریک */
+    @media (max-width: 768px) {{
+        [data-testid='stSidebar'] {{
+            border-left: none !important;
+            border-right: none !important;
+            border: none !important;
+            box-shadow: none !important;
+        }}
+        [data-testid='stAppViewContainer'] {{
+            overflow-x: hidden !important;
+        }}
+    }}
+
     [data-testid='stMarkdownContainer'],
     [data-testid='stMarkdownContainer'] :is(h1, h2, h3, h4, h5, p, li),
     [data-testid='stWidgetLabel'] p,
@@ -99,6 +113,7 @@ st.markdown(
     [data-baseweb='tab-list'] {{ direction: rtl; gap: 6px; }}
     [data-baseweb='tab'] {{ color: {NAVY}; padding-inline: 12px; }}
     [data-baseweb='tab'][aria-selected='true'] {{ color: {BLUE}; font-weight: bold; }}
+    
     .solico-header {{
         background: linear-gradient(135deg, {NAVY}, {BLUE});
         color: white;
@@ -108,45 +123,51 @@ st.markdown(
         font-family: {FONT};
         font-size: 26px;
         text-align: center;
+        box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
     }}
-    .solico-header small {{ display: block; font-size: 16px; margin-top: 4px; }}
+    .solico-header small {{ display: block; font-size: 16px; margin-top: 4px; opacity: 0.9; }}
+    
     .kpi-card {{
         text-align: center;
-        background: #F8FAFC;
+        background: #FFFFFF;
         color: {NAVY};
         border: 1px solid #E2E8F0;
         border-top: 4px solid {BLUE};
         border-radius: 10px;
-        min-height: 116px;
+        min-height: 120px;
         padding: 12px;
         font-family: {FONT};
         display: flex;
         flex-direction: column;
         justify-content: center;
         align-items: center;
+        box-shadow: 0 2px 4px rgba(0,0,0,0.03);
     }}
-    .kpi-value {{ font-size: 26px; font-weight: bold; line-height: 1.3; }}
-    .kpi-note {{ color: #475569; font-size: 14px; margin-top: 4px; }}
+    .kpi-value {{ font-size: 26px; font-weight: bold; line-height: 1.3; color: {NAVY}; }}
+    .kpi-note {{ color: #64748B; font-size: 13.5px; margin-top: 4px; }}
+    
     .org-card-parent {{
-        background: #EBF8FF;
+        background: #F0F9FF;
         border: 2px solid {BLUE};
         border-radius: 10px;
-        padding: 14px;
+        padding: 16px;
         text-align: center;
         color: {NAVY};
         font-family: {FONT};
         margin-bottom: 16px;
+        box-shadow: 0 2px 5px rgba(0, 95, 158, 0.08);
     }}
     .org-card-child {{
         background: #FFFFFF;
-        border: 1px solid #CBD5E1;
+        border: 1px solid #E2E8F0;
         border-top: 3px solid {CYAN};
         border-radius: 8px;
-        padding: 10px;
+        padding: 12px;
         text-align: center;
         font-family: {FONT};
-        min-height: 120px;
+        min-height: 125px;
         margin-bottom: 10px;
+        transition: transform 0.1s ease-in-out;
     }}
     </style>
     """,
@@ -168,13 +189,22 @@ def load_and_process_od_data(csv_bytes, unit_bytes, dimension_bytes):
     positions['Position'] = org_code(positions['Position'])
     positions['Personnel No.'] = numeric(positions['Personnel No.'])
 
-    # قاعده سخت‌گیرانه: دقیقاً و صرفاً مقدار صفر به معنی پست بلاتصدی است
+    # قاعده قطعی: منحصراً و دقیقاً مقدار صفر نشان‌دهنده بلاتصدی بودن است
     personnel = positions['Personnel No.']
     positions['Is_Vacant'] = personnel.eq(0).fillna(False)
     positions['Is_Active_Emp'] = personnel.gt(0).fillna(False)
     positions['Position Level Text'] = positions.get(
         'Position Level Text', pd.Series(index=positions.index, dtype='string')
     ).fillna('نامشخص').astype(str)
+    positions['Position Text'] = positions.get(
+        'Position Text', pd.Series(index=positions.index, dtype='string')
+    ).fillna('نامشخص').astype(str)
+
+    # نام و نام خانوادگی
+    fn = positions.get('First Name', pd.Series('', index=positions.index)).fillna('')
+    ln = positions.get('Last Name', pd.Series('', index=positions.index)).fillna('')
+    full_name = (fn.astype(str) + ' ' + ln.astype(str)).str.strip()
+    positions['Employee_Name'] = full_name.where(positions['Is_Active_Emp'], 'بلاتصدی')
 
     units = pd.read_excel(BytesIO(unit_bytes), sheet_name='Sheet1')
     units['Organizational unit'] = org_code(units['Organizational unit'])
@@ -199,6 +229,12 @@ def load_and_process_od_data(csv_bytes, unit_bytes, dimension_bytes):
     dimension_map = dimension_map.drop_duplicates('Organizational unit', keep='first')
     units = units.merge(dimension_map, on='Organizational unit', how='left')
     units[DIMS] = units[DIMS].fillna(UNMAPPED)
+
+    # اتصال ابعاد و مشخصات واحد به جدول پست‌ها
+    unit_info = units[['Organizational unit', 'Org Unit Long Text', *DIMS]]
+    positions = positions.merge(unit_info, left_on='Org.Unit', right_on='Organizational unit', how='left')
+    positions[DIMS] = positions[DIMS].fillna(UNMAPPED)
+    positions['Org Unit Long Text'] = positions['Org Unit Long Text'].fillna(positions['Org.Unit'].astype(str))
 
     parent_by_unit = units.set_index('Organizational unit')['Parent_Org_Code'].to_dict()
     head_by_unit = units.set_index('Organizational unit')['Direct_Head_Pos'].to_dict()
@@ -239,10 +275,17 @@ def percent_label(numerator, denominator):
 def show_chart(fig, key, height=390, **layout):
     fig.update_layout(
         template='plotly_white',
-        font=dict(family=FONT, size=15, color=NAVY),
+        font=dict(family='B Nazanin, Tahoma, sans-serif', size=14, color=NAVY),
+        title=dict(font=dict(family='B Nazanin, Tahoma, sans-serif', size=16, color=NAVY), x=0.5, xanchor='center'),
         height=height,
-        margin=dict(l=28, r=28, t=36, b=45),
-        legend=dict(orientation='h', y=1.04, x=1, xanchor='right'),
+        margin=dict(l=28, r=28, t=42, b=45),
+        legend=dict(
+            orientation='h',
+            y=1.06,
+            x=0.5,
+            xanchor='center',
+            font=dict(family='B Nazanin, Tahoma, sans-serif', size=13)
+        ),
         **layout,
     )
     st.plotly_chart(fig, use_container_width=True, key=key)
@@ -404,7 +447,6 @@ with tab_dim:
         Command_Units=('Span_Position', lambda s: (s > 0).sum()),
     ).reset_index()
 
-    # نسبت فرماندهی به کل پست‌ها
     matrix['Command_Ratio'] = (
         (matrix['Command_Units'] / matrix['Total_Positions'])
         .fillna(0)
@@ -434,7 +476,6 @@ with tab_dim:
 with tab_drill:
     st.markdown('<h4 style="text-align: right;">کاوشگر ساختار سازمانی در دو لایه (Two-Level Drill-down)</h4>', unsafe_allow_html=True)
     
-    # تعیین واحد رأس اولیه: ریشه‌ای با بیشترین ارتباط زیرمجموعه
     all_parents = set(df_units['Parent_Org_Code'].unique())
     all_units = set(df_units['Organizational unit'].unique())
     roots = df_units[~df_units['Parent_Org_Code'].isin(all_units) | (df_units['Parent_Org_Code'] == 0)]
@@ -442,7 +483,6 @@ with tab_drill:
     if 50003237 in df_units['Organizational unit'].values:
         default_root = 50003237
     elif not roots.empty:
-        # واحدی که بیشترین زیرمجموعه مستقیم را دارد
         child_freq = df_units['Parent_Org_Code'].value_counts()
         root_candidates = [r for r in roots['Organizational unit'] if r in child_freq]
         default_root = root_candidates[0] if root_candidates else roots.iloc[0]['Organizational unit']
@@ -456,7 +496,6 @@ with tab_drill:
     node_row = df_units.loc[df_units['Organizational unit'] == current_node].iloc[0]
     node_parent = node_row['Parent_Org_Code']
 
-    # پیدا کردن کلیه زیرواحدهای زیر درخت این نود
     def get_subtree_units(root_u):
         tree = [root_u]
         queue = [root_u]
@@ -471,7 +510,6 @@ with tab_drill:
     subtree_df_units = df_units[df_units['Organizational unit'].isin(subtree_units)]
     direct_children = df_units[df_units['Parent_Org_Code'] == current_node].copy()
 
-    # دکمه بازگشت به والد یا بازنشانی به رأس
     nav_col1, nav_col2, _ = st.columns([1.5, 1.5, 5])
     if node_parent in all_units:
         if nav_col1.button('بازگشت به لایه والد ↑', use_container_width=True):
@@ -482,10 +520,9 @@ with tab_drill:
             st.session_state['current_drill_unit'] = default_root
             st.rerun()
 
-    drill_left, drill_right = st.columns([3.2, 1.8])
+    drill_left, drill_right = st.columns([3.1, 1.9])
 
     with drill_left:
-        # لایه بالایی (Parent Layer)
         st.markdown(
             f"""
             <div class="org-card-parent">
@@ -499,7 +536,6 @@ with tab_drill:
             unsafe_allow_html=True,
         )
 
-        # لایه پایینی (Subordinate Layer)
         st.markdown(
             f'<h5 style="text-align: right; color: {BLUE};">'
             f'واحدهای زیرمجموعه مستقیم ({len(direct_children):,} واحد)'
@@ -518,8 +554,8 @@ with tab_drill:
                         <div class="org-card-child">
                             <b style="font-size: 15px; color: {NAVY};">{ch_row['Org Unit Long Text']}</b><br>
                             <small style="color: #64748B;">کد: {ch_row['Organizational unit']}</small><br>
-                            <span style="font-size: 13px; color: #0284C7;">حیطه نظارت پستی: {ch_row['Span_Position']}</span><br>
-                            <span style="font-size: 13px; color: #059669;">حیطه نظارت شاغل: {ch_row['Span_Employee']}</span>
+                            <span style="font-size: 13px; color: #0284C7;">حیطه نظارت پستی: <b>{ch_row['Span_Position']}</b></span><br>
+                            <span style="font-size: 13px; color: #059669;">حیطه نظارت شاغل: <b>{ch_row['Span_Employee']}</b></span>
                         </div>
                         """,
                         unsafe_allow_html=True,
@@ -536,8 +572,11 @@ with tab_drill:
         active_branch_emp = int(branch_positions['Is_Active_Emp'].sum())
         vacant_branch_pos = int(branch_positions['Is_Vacant'].sum())
         
-        # واحدهای فرماندهی بدون زیرمجموعه (دارای پست سرپرست ولی بدون پست زیردست)
-        cmd_no_sub = int((subtree_df_units['Direct_Head_Pos'] > 0 & (subtree_df_units['Span_Position'] == 0)).sum())
+        # واحدهای سرپرستی بدون زیرمجموعه: واحد دارای سرپرست ولی مجموع حیطه نظارت پستی صفر است
+        zero_span_units = subtree_df_units.loc[
+            (subtree_df_units['Direct_Head_Pos'] > 0) & (subtree_df_units['Span_Position'] == 0)
+        ]
+        cmd_no_sub = len(zero_span_units)
         cmd_count = int(subtree_df_units['Span_Position'].gt(0).sum())
         med_branch_span = positive_median(subtree_df_units['Span_Position'])
         
@@ -546,39 +585,103 @@ with tab_drill:
             <div class="kpi-card" style="margin-bottom: 8px;">
                 <div>تعداد پست‌های فرماندهی بدون زیرمجموعه</div>
                 <div class="kpi-value" style="color: {AMBER};">{cmd_no_sub:,}</div>
-                <div class="kpi-note">Head Position Without Subordinate</div>
-            </div>
-            <div class="kpi-card" style="margin-bottom: 8px;">
-                <div>نسبت فرماندهی شاخه انتخابی</div>
-                <div class="kpi-value">{percent_label(cmd_count, total_branch_pos)}</div>
-                <div class="kpi-note">کل پست‌های شاخه: {total_branch_pos:,}</div>
-            </div>
-            <div class="kpi-card" style="margin-bottom: 8px;">
-                <div>میانه حیطه نظارت پستی در این شاخه</div>
-                <div class="kpi-value">{median_label(med_branch_span)}</div>
-                <div class="kpi-note">شاغلان شاخه: {active_branch_emp:,} | بلاتصدی: {vacant_branch_pos:,}</div>
+                <div class="kpi-note">Head Position with Zero Subordinates</div>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
+        # امکان کلیک و بررسی تفصیلی پست‌های با حیطه نظارت صفر
+        with st.expander('مشاهده جزئیات پست‌های فرماندهی بدون زیرمجموعه'):
+            if cmd_no_sub == 0:
+                st.caption('در این شاخه، پست سرپرستی با حیطه نظارت صفر وجود ندارد.')
+            else:
+                zero_head_positions = zero_span_units['Direct_Head_Pos'].unique()
+                zero_df = df_pos[df_pos['Position'].isin(zero_head_positions)].copy()
+                
+                show_cols = [
+                    'Position', 'Position Text', 'Position Level Text',
+                    'Org.Unit', 'Org Unit Long Text', 'Employee_Name',
+                    'Dim 1', 'Dim 2', 'Dim 3'
+                ]
+                # اطمینان از وجود کلیه ستون‌ها
+                for c in show_cols:
+                    if c not in zero_df.columns:
+                        zero_df[c] = '—'
+                        
+                display_zero_df = zero_df[show_cols].rename(columns={
+                    'Position': 'کد پست',
+                    'Position Text': 'شرح پست',
+                    'Position Level Text': 'رده سازمانی',
+                    'Org.Unit': 'کد واحد',
+                    'Org Unit Long Text': 'نام واحد',
+                    'Employee_Name': 'نام و نام خانوادگی شاغل',
+                    'Dim 1': 'Dim 1',
+                    'Dim 2': 'Dim 2',
+                    'Dim 3': 'Dim 3'
+                })
+                st.dataframe(display_zero_df, use_container_width=True, hide_index=True)
+                st.download_button(
+                    'دانلود لیست پست‌های بدون زیرمجموعه (CSV)',
+                    data=display_zero_df.to_csv(index=False).encode('utf-8-sig'),
+                    file_name='zero_span_heads.csv',
+                    mime='text/csv',
+                    key='dl_zero_heads'
+                )
+
+        # کاردهای شفاف و مستقل با محاسبه دقیق بر حسب پست و بر حسب پرسنل
+        st.markdown(
+            f"""
+            <div class="kpi-card" style="margin-bottom: 8px;">
+                <div>نسبت فرماندهی پستی به کل پست‌ها</div>
+                <div class="kpi-value">{percent_label(cmd_count, total_branch_pos)}</div>
+                <div class="kpi-note">مبنا: {cmd_count:,} واحد سرپرستی از {total_branch_pos:,} کل پست‌ها</div>
+            </div>
+            <div class="kpi-card" style="margin-bottom: 8px;">
+                <div>نسبت فرماندهی شاغلان به کل شاغلان</div>
+                <div class="kpi-value">{percent_label(cmd_count, active_branch_emp)}</div>
+                <div class="kpi-note">مبنا: {cmd_count:,} واحد سرپرستی از {active_branch_emp:,} شاغل فعال</div>
+            </div>
+            <div class="kpi-card" style="margin-bottom: 8px;">
+                <div>میانه حیطه نظارت پستی در شاخه</div>
+                <div class="kpi-value">{median_label(med_branch_span)}</div>
+                <div class="kpi-note">پست‌های بلاتصدی شاخه: {vacant_branch_pos:,}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        # نمودار میله‌ای دو ستونه مقایسه حیطه نظارت پستی و پرسنلی زیرمجموعه‌ها
         if not direct_children.empty:
-            fig_bar = px.bar(
-                direct_children.sort_values('Span_Position', ascending=True).tail(8),
-                y='Org Unit Long Text',
-                x='Span_Position',
+            chart_data = direct_children.sort_values('Span_Position', ascending=True).tail(8)
+            fig_double = go.Figure()
+            fig_double.add_bar(
+                y=chart_data['Org Unit Long Text'],
+                x=chart_data['Span_Position'],
+                name='حیطه نظارت بر حسب پست',
                 orientation='h',
-                title='حیطه نظارت زیرمجموعه‌ها',
-                color_discrete_sequence=[BLUE],
+                marker_color=BLUE
             )
-            fig_bar.update_layout(yaxis_title='', xaxis_title='حیطه نظارت پستی', height=280)
-            show_chart(fig_bar, 'drill_bar_chart', height=280)
+            fig_double.add_bar(
+                y=chart_data['Org Unit Long Text'],
+                x=chart_data['Span_Employee'],
+                name='حیطه نظارت بر حسب پرسنل',
+                orientation='h',
+                marker_color=CYAN
+            )
+            fig_double.update_layout(
+                title='مقایسه حیطه نظارت زیرمجموعه‌ها',
+                barmode='group',
+                yaxis_title='',
+                xaxis_title='حیطه نظارت',
+                height=340
+            )
+            show_chart(fig_double, 'drill_double_bar_chart', height=340)
 
 
 with tab_span:
     st.markdown('<h4 style="text-align: right;">حیطه نظارت و انطباق استاندارد</h4>', unsafe_allow_html=True)
     
-    # اسلایسر مبنای حیطه نظارت درون همین صفحه
     span_mode = st.radio(
         'مبنای حیطه نظارت:',
         ['Employee', 'Position'],
@@ -596,82 +699,4 @@ with tab_span:
         ]
         status_colors = dict(zip(status_order, [GRAY, AMBER, BLUE, CYAN]))
         status = pd.cut(
-            filtered_units[span_col],
-            bins=[-1, 0, 3, 8, float('inf')],
-            labels=status_order,
-        )
-        compliance_data = filtered_units.assign(Span_Status=status)
-        counts = status.value_counts().rename_axis('Span Status').reset_index(name='تعداد واحدها')
-        
-        left, right = st.columns(2)
-        with left:
-            fig_pie = px.pie(
-                counts, names='Span Status', values='تعداد واحدها',
-                hole=0.45, color='Span Status', color_discrete_map=status_colors,
-                title='توزیع کل واحدهای انتخابی'
-            )
-            show_chart(fig_pie, 'comp_pie_chart')
-        with right:
-            by_dim = compliance_data.groupby(['Dim 1', 'Span_Status'], observed=True).size().rename('تعداد').reset_index()
-            by_dim['درصد'] = by_dim['تعداد'] / by_dim.groupby('Dim 1')['تعداد'].transform('sum')
-            fig_stacked = px.bar(
-                by_dim, x='Dim 1', y='درصد', color='Span_Status',
-                color_discrete_map=status_colors,
-                category_orders={'Span_Status': status_order},
-                title='ترکیب انطباق حیطه نظارت در Dim 1'
-            )
-            fig_stacked.update_yaxes(tickformat='.0%', range=[0, 1])
-            show_chart(fig_stacked, 'comp_bar_stacked', barmode='stack')
-
-
-with tab_lead:
-    st.markdown('<h4 style="text-align: right;">نسبت رهبری به کارکنان</h4>', unsafe_allow_html=True)
-    leadership_data = filtered_units.groupby('Dim 2').agg(
-        Active_Employees=('Span_Employee', 'sum'),
-        Total_Positions=('Span_Position', 'sum'),
-    ).reset_index()
-    leadership_data = leadership_data.loc[leadership_data['Total_Positions'].gt(0)]
-    leadership_data = leadership_data.sort_values('Total_Positions').tail(15)
-    
-    fig_lead = go.Figure()
-    fig_lead.add_bar(y=leadership_data['Dim 2'], x=leadership_data['Active_Employees'],
-                     name='شاغلان فعال', orientation='h', marker_color=BLUE)
-    fig_lead.add_bar(y=leadership_data['Dim 2'], x=leadership_data['Total_Positions'],
-                     name='کل پست‌ها', orientation='h', marker_color=CYAN)
-    show_chart(fig_lead, 'lead_dim2_chart', height=480, barmode='group')
-
-
-with tab_hier:
-    st.markdown('<h4 style="text-align: right;">کاوشگر سلسله‌مراتب سازمانی</h4>', unsafe_allow_html=True)
-    span_mode_hier = st.radio(
-        'مبنای سنجش اندازه در چارت خورشیدی:',
-        ['Employee', 'Position'],
-        horizontal=True,
-        key='span_mode_hier'
-    )
-    span_col_h = 'Span_Employee' if span_mode_hier == 'Employee' else 'Span_Position'
-    
-    tree_data = filtered_units.loc[filtered_units[span_col_h].gt(0)].head(250)
-    if tree_data.empty:
-        st.info('واحدی با حیطه نظارت مثبت در فیلتر جاری یافت نشد.')
-    else:
-        fig_sun = px.sunburst(
-            tree_data,
-            path=['Dim 1', 'Dim 2', 'Org Unit Long Text'],
-            values=span_col_h,
-            color=span_col_h,
-            color_continuous_scale='Blues',
-        )
-        show_chart(fig_sun, 'sunburst_tree', height=520)
-
-    st.markdown('<h5 style="text-align: right;">جدول تفصیلی مشخصات واحدها</h5>', unsafe_allow_html=True)
-    detail_columns = [
-        'Organizational unit', 'Org Unit Long Text', 'Dim 1', 'Dim 2', 'Dim 3',
-        'Direct_Head_Pos', 'Final Head Position', 'Span_Employee', 'Span_Position',
-    ]
-    st.dataframe(
-        filtered_units[detail_columns].head(100),
-        use_container_width=True,
-        hide_index=True,
-        height=320,
-    )
+            f
