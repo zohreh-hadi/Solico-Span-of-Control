@@ -1,7 +1,11 @@
-__pycache__/
-*.py[cod]
 .venv/
-venv/
+__pycache__/
+*.pyc
+*.csv
+*.[xX][lL][sS]*
+*.[pP][bB][iI][xX]
+*.html
+!index.html
+.streamlit/secrets.toml
 .env
-data/*
-!data/.gitkeep
+*.zip
