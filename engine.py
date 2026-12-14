@@ -52,13 +52,31 @@ def assign_levels(p, overrides):
     known=p[LEVEL_ID].notna() & p[LEVEL].ne('نامشخص')
     ranges=weights[known].groupby(p.loc[known,LEVEL_ID]).agg(['min','max'])
     mapping=ranges.loc[ranges['min'].eq(ranges['max']),'min'].to_dict()
+    # Use the supplied numeric dictionary first, never compare code magnitudes.
+    codes = {69000025:'مدیر عامل',69000028:'مدیر ارشد',69000030:'مدیر',
+             69000032:'رئیس',69000033:'سرگروه تخصصی',69000035:'سرگروه',69000039:'سرکارگر'}
+    mapping.update({k:rank(v) for k,v in codes.items()})
+    shared = p[LEVEL_ID].eq(69000026).fillna(False)
+    mapping[69000026]=0
     mapping.update(overrides or {})
     numeric=p[LEVEL_ID].map(mapping)
-    p['level_issue']=p[LEVEL_ID].notna() & numeric.isna()
-    p['weight']=numeric.fillna(weights).astype('int64')
+    # The shared grade is not by itself proof of the role. Do not classify assistants.
+    def normalized(col):
+        return col.str.replace('ي','ی').str.replace('ك','ک').str.replace(r'[\s\u200c\u200f]+','',regex=True)
+    job,title,grade=map(normalized,(p.Job,p[TITLE],p[LEVEL]))
+    deputy = job.str.startswith(('قائممقام','قایممقام')) | title.str.startswith(('قائممقام','قایممقام')) | grade.isin(['قائممقام','قایممقام'])
+    vice=job.str.startswith('معاون') | title.str.startswith('معاون') | grade.isin(['معاون','معاونت'])
+    senior=job.str.startswith('مدیرعالی') | title.str.startswith('مدیرعالی') | grade.eq('مدیرعالی')
+    if 69000026 not in (overrides or {}):
+        numeric.loc[shared & senior]=rank('مدیر عالی')
+        numeric.loc[shared & vice]=rank('معاونت')
+    p['level_issue']=(p[LEVEL_ID].notna() & numeric.isna()) | (shared & ~deputy & numeric.eq(0))
+    p['weight']=numeric.fillna(weights).mask(deputy,0).astype('int64')
+    p['excluded']=deputy
+    p['command']=p.weight.gt(0)
     labels={len(RANKS)-i:r for i,r in enumerate(RANKS)}
     p['source_level']=p[LEVEL]
-    inferred=p.weight.gt(0) & (p[LEVEL].eq('نامشخص') | p.weight.ne(weights))
+    inferred=p.weight.gt(0)
     p.loc[inferred,LEVEL]=p.loc[inferred,'weight'].map(labels)
 
 
@@ -94,7 +112,7 @@ def read_sources(raw,org,dims,progress,overrides):
     p['active']=p[E].gt(0).fillna(False).astype(bool)
     p['flag']=p.pop('Is Head').str.upper().eq('X')
     p['person']=(p.pop('First Name')+' '+p.pop('Last Name')).str.strip().replace('','نامشخص')
-    p.loc[p[E].eq(0),'person']='بلاتصدی'
+    p.loc[~p.active,'person']='پست خالی'
     p[LEVEL]=p[LEVEL].replace('','نامشخص')
     p[LEVEL_ID]=code(p[LEVEL_ID]) if LEVEL_ID in p else pd.Series(pd.NA,index=p.index,dtype='Int64')
     progress(30,'خواندن ساختار واحدها')
@@ -153,7 +171,7 @@ def spans(p,u,parents,staff):
     key='emp' if staff else 'job'
     rows=p.loc[p.active] if staff else p
     if not staff:
-        candidates=p.loc[p.flag | p.weight.gt(0)].copy()
+        candidates=p.loc[(p.flag | p.weight.gt(0)) & ~p.excluded].copy()
         # Resolve ambiguity once. Never re-elect a deputy for a vacant head.
         candidates=candidates.sort_values(['flag','weight','active',P,E],ascending=[False,False,False,True,True]).drop_duplicates([U,P])
         top=candidates.drop_duplicates(U).set_index(U)
