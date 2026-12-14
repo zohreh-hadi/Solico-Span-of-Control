@@ -17,7 +17,8 @@ FILES = ['2026.11.03.csv', '2026.11.03.XLSX', '2026.10.19.xlsx']
 DIMS = ['Dim 1','Dim 2','Dim 3']
 U, P, E = 'Org.Unit', 'Position', 'Personnel No.'
 NAME, LEVEL, TITLE = 'Org Unit Long Text', 'Position Level Text', 'Position Text'
-RANKS = ['مدیر عامل','معاونت/قائم مقام','مدیر ارشد','مدیر عالی','مدیر','رئیس','سرگروه تخصصی','سرگروه','سرکارگر']
+LEVEL_ID = 'Position Level'
+RANKS = ['مدیر عامل','معاونت','مدیر عالی','مدیر ارشد','مدیر','رئیس','سرگروه تخصصی','سرگروه','سرکارگر']
 NAVY, BLUE, TEAL, GOLD, RED, GRAY = '#102C49','#2563DC','#009C88','#E69B25','#DA5967','#92A6BE'
 FA = str.maketrans('0123456789,.%','۰۱۲۳۴۵۶۷۸۹٬٫٪')
 
@@ -37,11 +38,28 @@ def ratio(a,b):
 def rank(s):
     def norm(v):
         return re.sub(r'[\s\u200c/]+','',v.replace('ي','ی').replace('ك','ک').replace('ئ','ی'))
-    text = norm(s)
-    for i,r in enumerate(RANKS):  # specific titles must precede مدیر and سرگروه
-        if norm(r) in text:
+    text = norm(str(s))
+    if text=='معاون': text='معاونت'
+    for i,r in enumerate(RANKS):
+        if norm(r) == text:
             return len(RANKS)-i
     return 0
+
+
+def assign_levels(p, overrides):
+    # Numeric codes are identifiers, not necessarily ordered by seniority.
+    weights=p[LEVEL].map({v:rank(v) for v in p[LEVEL].unique()})
+    known=p[LEVEL_ID].notna() & p[LEVEL].ne('نامشخص')
+    ranges=weights[known].groupby(p.loc[known,LEVEL_ID]).agg(['min','max'])
+    mapping=ranges.loc[ranges['min'].eq(ranges['max']),'min'].to_dict()
+    mapping.update(overrides or {})
+    numeric=p[LEVEL_ID].map(mapping)
+    p['level_issue']=p[LEVEL_ID].notna() & numeric.isna()
+    p['weight']=numeric.fillna(weights).astype('int64')
+    labels={len(RANKS)-i:r for i,r in enumerate(RANKS)}
+    p['source_level']=p[LEVEL]
+    inferred=p.weight.gt(0) & (p[LEVEL].eq('نامشخص') | p.weight.ne(weights))
+    p.loc[inferred,LEVEL]=p.loc[inferred,'weight'].map(labels)
 
 
 def code(s):
@@ -55,9 +73,9 @@ def required(df,cols,source):
         raise ValueError(str(source)+' | ستون‌های موجود نیستند: '+', '.join(sorted(missing)))
 
 
-def read_sources(raw,org,dims,progress):
+def read_sources(raw,org,dims,progress,overrides):
     progress(6,'خواندن ستون‌های ضروری پست‌ها')
-    keep = {P,U,E,TITLE,LEVEL,'First Name','Last Name','Is Head'}
+    keep = {P,U,E,TITLE,LEVEL,LEVEL_ID,'First Name','Last Name','Is Head','Job'}
     for enc in ('utf-8-sig','utf-16','cp1256'):
         try:
             if enc=='utf-16' and raw[:2] not in (b'\xff\xfe',b'\xfe\xff'):
@@ -70,7 +88,7 @@ def read_sources(raw,org,dims,progress):
     p.columns=p.columns.str.strip()
     required(p,[P,U,E],'CSV')
     for c in [U,P,E]: p[c]=code(p[c])
-    for c in [TITLE,LEVEL,'First Name','Last Name','Is Head']:
+    for c in [TITLE,LEVEL,'First Name','Last Name','Is Head','Job']:
         if c not in p: p[c]=''
         p[c]=p[c].fillna('').str.strip()
     p['active']=p[E].gt(0).fillna(False).astype(bool)
@@ -78,7 +96,7 @@ def read_sources(raw,org,dims,progress):
     p['person']=(p.pop('First Name')+' '+p.pop('Last Name')).str.strip().replace('','نامشخص')
     p.loc[p[E].eq(0),'person']='بلاتصدی'
     p[LEVEL]=p[LEVEL].replace('','نامشخص')
-    p['weight']=p[LEVEL].map({v:rank(v) for v in p[LEVEL].unique()})
+    p[LEVEL_ID]=code(p[LEVEL_ID]) if LEVEL_ID in p else pd.Series(pd.NA,index=p.index,dtype='Int64')
     progress(30,'خواندن ساختار واحدها')
     def sheet(book,name,cols):
         t=book.parse(name,usecols=lambda c:str(c).strip() in cols)
@@ -109,10 +127,12 @@ def read_sources(raw,org,dims,progress):
         u[col]=d[col].astype('string').str.strip().replace('',pd.NA).reindex(u.index).fillna('تعریف‌نشده')
     valid=p[U].isin(u.index)&p[P].gt(0).fillna(False)
     skipped=int((~valid).sum())
-    p=p.loc[valid].drop_duplicates().reset_index(drop=True)
+    # Preserve M01 row multiplicity for COUNTROWS, not for unique spans.
+    p=p.loc[valid].reset_index(drop=True)
     if not len(p): raise ValueError('هیچ پست معتبری با کد واحدهای فایل ساختار تطابق ندارد.')
     p[[U,P]]=p[[U,P]].astype('int64')
     if p.groupby(P)[U].nunique().gt(1).any(): raise ValueError('یک کد پست به چند واحد نسبت داده شده است. فایل پست‌ها را بررسی کنید.')
+    assign_levels(p,overrides)
     return p,u,skipped
 
 
@@ -132,15 +152,21 @@ def spans(p,u,parents,staff):
     # Each post/person is assigned once to its nearest supervising unit.
     key='emp' if staff else 'job'
     rows=p.loc[p.active] if staff else p
-    candidates=rows[rows.flag | rows.weight.gt(0)].copy()
-    candidates['priority']=candidates.active & candidates.flag
-    candidates=candidates.sort_values(['flag','priority','weight','active',P,E],ascending=[False]*4+[True,True]).drop_duplicates([U,P])
-    best=candidates.drop_duplicates(U).set_index(U)
+    if not staff:
+        candidates=p.loc[p.flag | p.weight.gt(0)].copy()
+        # Resolve ambiguity once. Never re-elect a deputy for a vacant head.
+        candidates=candidates.sort_values(['flag','weight','active',P,E],ascending=[False,False,False,True,True]).drop_duplicates([U,P])
+        top=candidates.drop_duplicates(U).set_index(U)
+        eligible=candidates.flag | (~candidates[U].map(top.flag) & candidates.weight.eq(candidates[U].map(top.weight)))
+        pool=candidates.loc[eligible]
+        u['job_tie']=pool.groupby(U).size().reindex(u.index,fill_value=0).gt(1)
+        p['candidate']=p[P].isin(pool[P])
+        best=top
+    else:
+        best=rows.loc[rows[P].eq(rows[U].map(u['job_'+P]))].sort_values(E).drop_duplicates(U).set_index(U)
+        u['emp_tie']=u.job_tie & u.index.isin(best.index)
     heads=best[P].to_dict()
-    ties=candidates.flag & candidates.groupby(U).flag.transform('sum').gt(1)
-    ties |= (~candidates.flag & candidates.duplicated([U,'weight'],keep=False))
-    u[key+'_tie']=candidates.assign(tie=ties).drop_duplicates(U).set_index(U).tie.reindex(u.index,fill_value=False)
-    for col in (P,E,LEVEL,TITLE,'person','flag'):
+    for col in (P,E,LEVEL,TITLE,'person','flag','Job'):
         s=best[col]
         u[key+'_'+col]=s.astype('Int64') if col==P else s
     # Path compression: skip empty and headless branches, never rescan a subtree.
@@ -153,17 +179,29 @@ def spans(p,u,parents,staff):
         for x in trail: cache[x]=target
         return target
     destinations={node:nearest(par) for node,par in parents.items()}
-    counts={node:set() for node in heads}
-    for node,pos,value in zip(rows[U],rows[P],rows[E] if staff else rows[P]):
-        target=node if node in heads and pos!=heads[node] else destinations[node]
-        if target is not None: counts[target].add(value)
+    own=rows[U].map(best[E if staff else P])
+    values=rows[E if staff else P]
+    boss=rows[U].where(own.notna() & values.ne(own).fillna(False),rows[U].map(destinations)).astype('Int64')
     if staff:
-        for node,people in counts.items(): people.discard(best.at[node,E])
-    u[key]=pd.Series({node:len(items) for node,items in counts.items()},dtype='Int64')
+        boss=boss.mask(values.eq(boss.map(best[E])).fillna(False))
+    p[key+'_boss']=boss
+    counts=values.groupby(boss).nunique()
+    u[key]=counts.reindex(best.index,fill_value=0).astype('Int64')
 
 
-def process(raw,org,dims,progress=lambda *_:None):
-    p,u,skipped=read_sources(raw,org,dims,progress)
+def details(p,u,node,key):
+    col=E if key=='emp' else P
+    df=p.loc[p[key+'_boss'].eq(node),[U,P,TITLE,LEVEL_ID,LEVEL,E,'person']].drop_duplicates(col).copy()
+    df[NAME]=df[U].map(u[NAME])
+    df['علت شمارش']='فرمانده زیرمجموعه'
+    df.loc[df[U].map(u[key]).isna(),'علت شمارش']='واحد فاقد فرمانده' if key=='job' else 'واحد فاقد فرمانده شاغل'
+    df.loc[df[U].eq(node),'علت شمارش']='داخل واحد'
+    df.insert(0,'پست فرمانده',u.at[node,key+'_'+P])
+    return df.rename(columns={U:'کد واحد',NAME:'واحد',P:'کد پست',TITLE:'عنوان پست',LEVEL:'رده',LEVEL_ID:'کد رده',E:'کد پرسنلی','person':'شاغل'})
+
+
+def process(raw,org,dims,progress=lambda *_:None,overrides=None):
+    p,u,skipped=read_sources(raw,org,dims,progress,overrides)
     progress(60,'بررسی ارتباط والد و فرزند')
     parents,children=build_tree(u)
     progress(68,'انتخاب رئیس و محاسبهٔ حیطهٔ پستی')
